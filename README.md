@@ -76,7 +76,7 @@ src/
     Icon.jsx                  Local SVG icon set
     audio.js                  Opt-in Web Audio synthesis
 public/
-  textures/                   13 locally bundled maps and attribution
+  textures/                   locally bundled maps and attribution
   fonts/                      Local fonts and OFL licenses
 tests/
   physics.test.js              Unit, orbital and conservation checks
@@ -89,6 +89,6 @@ At extreme time settings the engine drops excess requested simulated time rather
 
 ## Assets and attribution
 
-Planet/Sun/Moon/Milky Way maps: [Solar System Scope / INOVE](https://www.solarsystemscope.com/textures/), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [texture attribution](./public/textures/ATTRIBUTION.md). Saturn rings are procedural geometry. Image loading failures fall back to colored materials.
+Planet/Sun/Moon/Milky Way maps: [Solar System Scope / INOVE](https://www.solarsystemscope.com/textures/), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [texture attribution](./public/textures/ATTRIBUTION.md). Star types, comets and created planets use generated maps (`scripts/generate_surface_textures.py`). Image loading failures fall back to colored materials.
 
 DM Sans and IBM Plex Mono are distributed under the SIL Open Font License; copies are included in `public/fonts`. No third-party analytics or tracking is included.

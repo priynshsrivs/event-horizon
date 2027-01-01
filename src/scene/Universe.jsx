@@ -26,6 +26,7 @@ import CinematicCameraRig from "../cinematic/components/CinematicCameraRig.jsx";
 import BlackHoleCinematic from "./BlackHoleCinematic.jsx";
 import Endurance from "./Endurance.jsx";
 import Voyager from "./Voyager.jsx";
+import { hasRelief, isDataMap, surfaceMap, surfaceTint, textureUrl } from "./surfaceTextures.js";
 import NASACinematicAssets from "./NASACinematicAssets.jsx";
 import {
   Vector3,
@@ -57,163 +58,11 @@ const voyagerStoryFallback = {
   display: { presentDistanceAU: 165, presentVelocityKMS: 17 }
 };
 
-const NASA_RUNTIME_TEXTURES = Object.freeze({
-  mercury: "/cinematic/nasa/textures/Mercury/Mercury.webp",
-  venus: "/cinematic/nasa/textures/Venus/Venus.webp",
-  earth: "/cinematic/nasa/textures/Earth%20(B)/Earth%20(B).webp",
-  moon: "/cinematic/nasa/textures/Moon/Moon.webp",
-  mars: "/cinematic/nasa/textures/Mars/Mars.webp",
-  jupiter: "/cinematic/nasa/textures/Jupiter/Jupiter.webp",
-  saturn: "/cinematic/nasa/textures/Saturn/Saturn.webp",
-  uranus: "/cinematic/nasa/textures/Uranus/Uranus.webp",
-  neptune: "/cinematic/nasa/textures/Neptune/Neptune.webp",
-  io: "/cinematic/nasa/textures/Jupiter%20-%20Io%20(A)/Jupiter%20-%20Io%20(A).webp",
-  europa: "/cinematic/nasa/textures/Jupiter%20-%20Europa/Jupiter%20-%20Europa.webp",
-  ganymede: "/cinematic/nasa/textures/Jupiter%20-%20Ganymede/Jupiter%20-%20Ganymede.webp",
-  titan: "/cinematic/nasa/textures/Saturn%20-%20Titan/Saturn%20-%20Titan.webp",
-  rhea: "/cinematic/nasa/textures/Saturn%20-%20Rhea/Saturn%20-%20Rhea.webp",
-  dione: "/cinematic/nasa/textures/Saturn%20-%20Dione/Saturn%20-%20Dione.webp",
-  enceladus: "/cinematic/nasa/textures/Saturn%20-%20Enceladus/Saturn%20-%20Enceladus.webp",
-  starMap: "/cinematic/nasa/textures/Hipparcos%20Star%20Map/Hipparcos%20Star%20Map.webp",
-});
-
-const KNOWN_TEXTURE_URLS = Object.freeze({
-  sun: "/textures/sun.jpg",
-  mercury: "/textures/mercury.jpg",
-  venus: "/textures/venus.jpg",
-  earth: "/textures/earth.jpg",
-  earth_clouds: "/textures/earth_clouds.jpg",
-  earth_night: "/textures/earth_night.jpg",
-  moon: "/textures/moon.jpg",
-  mars: "/textures/mars.jpg",
-  jupiter: "/textures/jupiter.jpg",
-  saturn: "/textures/saturn.jpg",
-  saturn_ring: "/textures/saturn_ring.png",
-  uranus: "/textures/uranus.jpg",
-  neptune: "/textures/neptune.jpg",
-  galaxy: "/textures/galaxy.jpg",
-  "deep-sky": "/textures/sky/deep-sky.jpg",
-  "blackhole-nasa": "/textures/blackhole-nasa.png",
-  "nasa-blackhole-source": "/textures/nasa_blackhole_source.png",
-  "nasa-red-giant": "/textures/nasa-presets/nasa-red-giant.png",
-});
-
-function textureCandidates(name) {
-  if (!name) return [];
-
-  const normalized = String(name).toLowerCase();
-  const nasaKey = normalized.replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
-  const directNASA = NASA_RUNTIME_TEXTURES[normalized] || NASA_RUNTIME_TEXTURES[nasaKey];
-  if (directNASA) {
-    // Prefer the downloaded NASA runtime map, but never leave a planet blank
-    // when that optional runtime asset is missing. Keep the original map as a
-    // deterministic fallback so the observatory always has a textured body.
-    return [
-      directNASA,
-      ...(KNOWN_TEXTURE_URLS[normalized] ? [KNOWN_TEXTURE_URLS[normalized]] : []),
-      `/textures/${normalized}.jpg`,
-      `/textures/${normalized}.png`,
-      `/textures/nasa-presets/${normalized}.jpg`,
-      `/textures/nasa-presets/${normalized}.png`,
-    ];
-  }
-
-  if (name.startsWith("nebula:")) {
-    const id = name.slice("nebula:".length);
-    const item = NEBULA_BACKGROUNDS.find((candidate) => candidate.id === id);
-    return item?.url ? [item.url] : [];
-  }
-
-  if (KNOWN_TEXTURE_URLS[name]) {
-    return [KNOWN_TEXTURE_URLS[name]];
-  }
-
-  if (name.startsWith("nasa-surfaces/")) {
-    const key = name.slice("nasa-surfaces/".length).toLowerCase();
-    const nasaSurface = NASA_RUNTIME_TEXTURES[key];
-    const legacy = KNOWN_TEXTURE_URLS[key] || `/textures/${key}.jpg`;
-    return [
-      ...(nasaSurface ? [nasaSurface] : []),
-      `/textures/nasa-surfaces/${key}.jpg`,
-      legacy,
-      `/textures/${key}.png`,
-      `/textures/nasa-presets/${key}.jpg`,
-      `/textures/nasa-presets/${key}.png`,
-    ];
-  }
-
-  if (name.startsWith("nasa-presets/") || name.startsWith("nasa-")) {
-    const base = name.startsWith("nasa-presets/") ? name.slice("nasa-presets/".length) : name;
-    return [
-      `/textures/nasa-presets/${base}.jpg`,
-      `/textures/nasa-presets/${base}.png`,
-    ];
-  }
-
-  return [
-    `/textures/${name}.jpg`,
-    `/textures/${name}.png`,
-    `/textures/nasa-presets/${name}.jpg`,
-    `/textures/nasa-presets/${name}.png`,
-  ];
+function resolveTextureUrl(name) {
+  if (!name.startsWith("nebula:")) return textureUrl(name);
+  const id = name.slice("nebula:".length);
+  return NEBULA_BACKGROUNDS.find((candidate) => candidate.id === id)?.url;
 }
-
-
-const NASA_BODY_TEXTURES = Object.freeze({
-  asteroid: "nasa-asteroid",
-  planet: "nasa-planet",
-  "rogue planet": "nasa-rogue-planet",
-  comet: "nasa-comet",
-  star: "nasa-star",
-  "red giant": "nasa-red-giant",
-  "red supergiant": "nasa-red-supergiant",
-  "white dwarf": "nasa-white-dwarf",
-  "brown dwarf": "nasa-brown-dwarf",
-  "neutron star": "nasa-neutron-star",
-  magnetar: "nasa-magnetar",
-  "dark matter halo": "nasa-dark-matter-halo",
-});
-
-// Dedicated NASA moon-surface textures. These are selectable through the same body metadata path as planets.
-const NASA_MOON_TEXTURES = Object.freeze({
-  ganymede: "ganymede",
-});
-
-const NASA_SURFACE_TEXTURES = Object.freeze({
-  Mercury: "nasa-surfaces/mercury",
-  mercury: "nasa-surfaces/mercury",
-
-  Venus: "nasa-surfaces/venus",
-  venus: "nasa-surfaces/venus",
-
-  Mars: "nasa-surfaces/mars",
-  mars: "nasa-surfaces/mars",
-
-  Jupiter: "nasa-surfaces/jupiter",
-  jupiter: "nasa-surfaces/jupiter",
-
-  Saturn: "nasa-surfaces/saturn",
-  saturn: "nasa-surfaces/saturn",
-
-  Uranus: "nasa-surfaces/uranus",
-  uranus: "nasa-surfaces/uranus",
-
-  Neptune: "nasa-surfaces/neptune",
-  neptune: "nasa-surfaces/neptune",
-});
-
-const BODIES_WITH_SURFACE_MAPS = new Set([
-  "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune",
-  "nasa-surfaces/mercury", "nasa-surfaces/venus", "nasa-surfaces/mars",
-  "nasa-surfaces/jupiter", "nasa-surfaces/saturn", "nasa-surfaces/uranus",
-  "nasa-surfaces/neptune",
-  "nasa-asteroid", "nasa-planet", "nasa-rogue-planet", "nasa-star",
-  "nasa-red-giant", "nasa-red-supergiant", "nasa-white-dwarf",
-  "nasa-brown-dwarf", "nasa-neutron-star", "nasa-magnetar",
-  "nasa-dark-matter-halo", "nasa-comet"
-]);
-
-
 
 function registerTextureStatus(name, status, extra = {}) {
   const registry = (window.__EVENT_HORIZON_TEXTURE_STATUS__ ||= {});
@@ -226,25 +75,23 @@ function loadTexture(name) {
     textureRequests.set(
       name,
       (async () => {
-        for (const url of textureCandidates(name)) {
-          try {
-            const loaded = await new Promise((resolve, reject) => {
-              loader.load(url, resolve, undefined, reject);
-            });
-            loaded.colorSpace = THREE.SRGBColorSpace;
-            loaded.flipY = !name?.startsWith("nebula:");
-            loaded.wrapS = THREE.ClampToEdgeWrapping;
-            loaded.wrapT = THREE.ClampToEdgeWrapping;
-            loaded.anisotropy = 4;
-            loaded.needsUpdate = true;
-            textureCache.set(name, loaded);
-            registerTextureStatus(name, "loaded", { url });
-            return loaded;
-          } catch {
-            // Try the next supported extension without surfacing a browser error.
-          }
+        const url = resolveTextureUrl(name);
+        try {
+          const loaded = await new Promise((resolve, reject) => {
+            loader.load(url, resolve, undefined, reject);
+          });
+          loaded.colorSpace = isDataMap(name) ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+          loaded.wrapS = THREE.ClampToEdgeWrapping;
+          loaded.wrapT = THREE.ClampToEdgeWrapping;
+          loaded.anisotropy = 8;
+          loaded.needsUpdate = true;
+          textureCache.set(name, loaded);
+          registerTextureStatus(name, "loaded", { url });
+          return loaded;
+        } catch {
+          // The body falls back to its plain color.
         }
-        registerTextureStatus(name, "missing", { candidates: textureCandidates(name) });
+        registerTextureStatus(name, "missing", { url });
         textureCache.set(name, null);
         return null;
       })(),
@@ -472,15 +319,20 @@ function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
     };
   }, [scene]);
 
-  useEffect(() => {
-    if (!sky?.image) return;
-    // Crop like CSS `background-size: cover` instead of stretching.
-    const ratio = size.width / size.height / (sky.image.width / sky.image.height);
-    sky.repeat.set(Math.min(1, ratio), Math.min(1, 1 / ratio));
-    sky.offset.set((1 - sky.repeat.x) / 2, (1 - sky.repeat.y) / 2);
-  }, [sky, size.width, size.height]);
-
   const nebulaTexture = useSafeTexture(nebulaId ? `nebula:${nebulaId}` : null);
+
+  useEffect(() => {
+    // Keep each picture's own proportions. Star fields and nebulae fill the
+    // screen; the Milky Way is shown whole, and its black edges fill the rest.
+    for (const backdrop of [sky, galaxy, nebulaTexture]) {
+      if (!backdrop?.image) continue;
+      const ratio =
+        size.width / size.height / (backdrop.image.width / backdrop.image.height);
+      const fit = backdrop === galaxy ? Math.max : Math.min;
+      backdrop.repeat.set(fit(1, ratio), fit(1, 1 / ratio));
+      backdrop.offset.set((1 - backdrop.repeat.x) / 2, (1 - backdrop.repeat.y) / 2);
+    }
+  }, [sky, galaxy, nebulaTexture, size.width, size.height]);
 
   useFrame(() => {
     const distance = camera.position.length();
@@ -700,45 +552,39 @@ function SelectionRing({ radius, selected }) {
   );
 }
 
+// The ring map runs from the C ring's inner edge to just past the A ring, in
+// Saturn radii.
+const SATURN_RING_INNER = 1.19;
+const SATURN_RING_OUTER = 2.31;
+
 function SaturnRings({ radius }) {
-  const group = useRef();
-  const reduced = usePrefersReducedMotion();
-  useFrame((_, dt) => {
-    if (group.current && !reduced) {
-      group.current.rotation.z += dt * 0.012;
-      group.current.scale.setScalar(1);
-    }
-  });
-  const bands = [
-    [1.35, 1.47, "#b6a887", 0.58],
-    [1.49, 1.56, "#857963", 0.5],
-    [1.59, 1.7, "#ddcba0", 0.64],
-    [1.72, 1.79, "#a79a7d", 0.34],
-    [1.82, 1.98, "#cdbb91", 0.52],
-  ];
+  const map = useSafeTexture("saturn_ring");
+  const geometry = useMemo(() => {
+    const inner = radius * SATURN_RING_INNER;
+    const outer = radius * SATURN_RING_OUTER;
+    const ring = new THREE.RingGeometry(inner, outer, 160, 1);
+    const { position, uv } = ring.attributes;
+    // The map is a strip read from the inside out, so U follows the radius.
+    for (let i = 0; i < position.count; i++)
+      uv.setXY(
+        i,
+        (Math.hypot(position.getX(i), position.getY(i)) - inner) / (outer - inner),
+        0.5,
+      );
+    return ring;
+  }, [radius]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  if (!map) return null;
   return (
-    <group
-      ref={group}
-      rotation={[-Math.PI / 2, 0, 0]}
-      renderOrder={3}
-    >
-      {bands.map(([inner, outer, color, opacity], i) => (
-        <mesh key={i} renderOrder={3 + i}>
-          <ringGeometry args={[radius * inner, radius * outer, 128]} />
-          <meshStandardMaterial
-            color={color}
-            transparent
-            opacity={opacity}
-            roughness={1}
-            side={THREE.DoubleSide}
-            depthWrite={false}
-            polygonOffset
-            polygonOffsetFactor={-1}
-            polygonOffsetUnits={-1}
-          />
-        </mesh>
-      ))}
-    </group>
+    <mesh geometry={geometry} rotation={[-Math.PI / 2, 0, 0]} renderOrder={3}>
+      <meshBasicMaterial
+        map={map}
+        color={[1.9, 1.75, 1.5]}
+        transparent
+        side={THREE.DoubleSide}
+        depthWrite={false}
+      />
+    </mesh>
   );
 }
 
@@ -765,6 +611,8 @@ const earthNightFragment = `
     float alpha = sampled.a * nightMask * opacity;
     if (alpha < 0.002) discard;
     gl_FragColor = vec4(sampled.rgb * 1.55, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -789,6 +637,7 @@ function EarthLayers({ radius, body, engine, settings }) {
   const cloudUniforms = useMemo(
     () => ({
       cloudMap: { value: clouds },
+      sunDirection: { value: new THREE.Vector3(1, 0, 0) },
       cloudOpacity: {
         value: settings.quality === "high" ? 0.78 : 0.62,
       },
@@ -808,6 +657,8 @@ function EarthLayers({ radius, body, engine, settings }) {
     sunDirection.copy(sunWorld).sub(earthWorld).normalize();
     if (nightRef.current?.material?.uniforms?.sunDirection)
       nightRef.current.material.uniforms.sunDirection.value.copy(sunDirection);
+    if (cloudRef.current?.material?.uniforms?.sunDirection)
+      cloudRef.current.material.uniforms.sunDirection.value.copy(sunDirection);
     if (!reduced && cloudRef.current) cloudRef.current.rotation.y += dt * 0.008;
     if (nightRef.current?.material?.uniforms?.opacity)
       nightRef.current.material.uniforms.opacity.value = 0.48;
@@ -855,9 +706,11 @@ function EarthLayers({ radius, body, engine, settings }) {
             uniforms={cloudUniforms}
             vertexShader={`
               varying vec2 vCloudUv;
+              varying vec3 vWorldNormal;
 
               void main() {
                 vCloudUv = uv;
+                vWorldNormal = mat3(modelMatrix) * normal;
 
                 gl_Position =
                   projectionMatrix *
@@ -868,8 +721,10 @@ function EarthLayers({ radius, body, engine, settings }) {
             fragmentShader={`
               uniform sampler2D cloudMap;
               uniform float cloudOpacity;
+              uniform vec3 sunDirection;
 
               varying vec2 vCloudUv;
+              varying vec3 vWorldNormal;
 
               void main() {
                 float cloud = texture2D(
@@ -896,12 +751,19 @@ function EarthLayers({ radius, body, engine, settings }) {
 
                 if (alpha < 0.025) discard;
 
-                gl_FragColor = vec4(
-                  0.96,
-                  0.985,
-                  1.0,
-                  alpha
+                // Clouds only reflect sunlight, so they go dark at night.
+                float day = smoothstep(
+                  -0.12,
+                  0.75,
+                  dot(normalize(vWorldNormal), sunDirection)
                 );
+
+                gl_FragColor = vec4(
+                  vec3(0.96, 0.985, 1.0) * mix(0.012, 0.95, day),
+                  alpha * mix(0.45, 1.0, day)
+                );
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
               }
             `}
           />
@@ -1055,19 +917,12 @@ function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settin
     light = useRef();
   const [hover, setHover] = useState(false);
 
-  const textureName =
-    NASA_MOON_TEXTURES[body.metadata.texture] ||
-    NASA_SURFACE_TEXTURES[body.metadata.texture] ||
-    body.metadata.texture ||
-    NASA_BODY_TEXTURES[body.type];
-
+  const textureName = surfaceMap(body);
   const texture = useSafeTexture(textureName);
-  const normalTexture = useSafeTexture(
-    textureName ? `${textureName}_normal` : null
-  );
-  const roughnessTexture = useSafeTexture(
-    textureName ? `${textureName}_roughness` : null
-  );
+  const detailed = textureName === "asteroid";
+  const normalTexture = useSafeTexture(detailed ? "asteroid_normal" : null);
+  const roughnessTexture = useSafeTexture(detailed ? "asteroid_roughness" : null);
+  const relief = hasRelief(textureName) ? texture : null;
   const radius = visualRadius(body),
     star = isStar(body),
     color = body.metadata.color || "#8cb8c7";
@@ -1191,9 +1046,9 @@ function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settin
               />
               {star ? (
                 <meshBasicMaterial
-                  key={String(!!texture && !body.metadata.stellarEvolutionPhase)}
-                  map={body.metadata.stellarEvolutionPhase ? null : texture}
-                  color={body.metadata.stellarEvolutionPhase ? color : (texture ? "#ffe5bf" : color)}
+                  key={String(!!texture)}
+                  map={texture}
+                  color={texture ? surfaceTint(body, textureName) : color}
                   toneMapped={false}
                 />
               ) : (
@@ -1202,6 +1057,8 @@ function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settin
                   // that loads later needs a fresh material to show up.
                   key={`${!!texture}-${!!normalTexture}-${!!roughnessTexture}`}
                   map={texture}
+                  bumpMap={relief}
+                  bumpScale={1.4}
                   normalMap={normalTexture || null}
                   normalScale={
                     normalTexture
@@ -1241,34 +1098,33 @@ function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settin
             {body.metadata.texture === "saturn" && (
               <SaturnRings radius={radius} />
             )}
+            {(body.metadata.texture === "jupiter" ||
+              body.metadata.texture === "saturn" ||
+              body.metadata.texture === "uranus" ||
+              body.metadata.texture === "neptune") && (
+              <EHAtmosphericBands
+                radius={radius}
+                textureName={textureName}
+                settings={settings}
+                speed={
+                  body.metadata.texture === "jupiter"
+                    ? 0.018
+                    : body.metadata.texture === "saturn"
+                      ? 0.010
+                      : body.metadata.texture === "uranus"
+                        ? 0.007
+                        : 0.014
+                }
+                opacity={
+                  body.metadata.texture === "jupiter"
+                    ? 0.13
+                    : body.metadata.texture === "saturn"
+                      ? 0.10
+                      : 0.09
+                }
+              />
+            )}
           </group>
-
-          {(body.metadata.texture === "jupiter" ||
-            body.metadata.texture === "saturn" ||
-            body.metadata.texture === "uranus" ||
-            body.metadata.texture === "neptune") && (
-            <EHAtmosphericBands
-              radius={radius}
-              textureName={textureName}
-              settings={settings}
-              speed={
-                body.metadata.texture === "jupiter"
-                  ? 0.018
-                  : body.metadata.texture === "saturn"
-                    ? 0.010
-                    : body.metadata.texture === "uranus"
-                      ? 0.007
-                      : 0.014
-              }
-              opacity={
-                body.metadata.texture === "jupiter"
-                  ? 0.13
-                  : body.metadata.texture === "saturn"
-                    ? 0.10
-                    : 0.09
-              }
-            />
-          )}
         </group>
       )}
 

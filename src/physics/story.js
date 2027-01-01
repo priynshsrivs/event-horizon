@@ -160,7 +160,7 @@ export function initializeChapter(engine, index) {
       radius: EARTH_RADIUS_M / AU_M,
       position: [0, 0, 0],
       collisionMode: "auto",
-      metadata: { texture: "earth", visualSize: 0.15, displayScale: 1500 },
+      metadata: { texture: "molten", visualSize: 0.15, displayScale: 1500 },
     });
     engine.spawnBody("planet", {
       id: "theia",
