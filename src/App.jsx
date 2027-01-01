@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { appendVisualEffect } from "./scene/effectTiming.js";
+import { appendVisualEffect, effectLifetime } from "./scene/effectTiming.js";
 import PhysicsEngine, {
   AU_M,
   SOLAR_MASS_KG,
@@ -58,6 +58,18 @@ const eventLabels = {
 const STORY_CHAPTERS = CHAPTERS;
 
 // Lists each moon directly after the body it orbits.
+// A small star can leave a black hole drawn larger than itself, so the blast is
+// sized to clear whichever is bigger.
+const supernovaDetails = ({ star, remnant, ejecta }) => ({
+  color: star.metadata.color,
+  starRadius: visualRadius(star),
+  radius: Math.max(
+    visualRadius(star),
+    remnant.type === "black hole" ? visualRadius(remnant) : 0,
+  ),
+  remnantId: remnant.id,
+  ejectaIds: ejecta.map((body) => body.id),
+});
 const explorerOrder = (bodies) => {
   const listed = bodies.filter((b) => b.type !== "debris");
   const ids = new Set(listed.map((b) => b.id));
@@ -827,11 +839,13 @@ function GodPanel({
                 const star =
                   selected && isStar(selected)
                     ? selected
-                    : engine.bodies.find(isStar);
+                    : engine.bodies.find((b) => engine.supernovaEligibility(b.id).eligible) ||
+                      engine.bodies.find(isStar);
                 if (!star) throw new Error("Create or select a star first.");
                 const remnant = engine.triggerSupernova(star.id);
                 if (!remnant) throw new Error(engine.supernovaEligibility(star.id).reason);
-                onSelect(remnant.id);
+                // The blast is the transition; a screen wipe would cover it.
+                onSelect(remnant.id, { transition: false });
               })
             }
           >
@@ -2365,6 +2379,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
             bodyId: event.star?.id,
             position: event.position?.clone() || new Vector3(),
             radius: event.star ? visualRadius(event.star) : 0.15,
+            ...(event.type === "supernova" && supernovaDetails(event)),
             rotation: event.flare?.direction?.map((n) => n * Math.PI * 2),
             at: Date.now(),
           },
@@ -2373,8 +2388,8 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
     const timer = setInterval(() => {
       refresh((v) => v + 1);
       setEffects((old) =>
-        old.some((e) => Date.now() - e.at > 7500)
-          ? old.filter((e) => Date.now() - e.at < 7500)
+        old.some((e) => Date.now() - e.at > effectLifetime(e.type))
+          ? old.filter((e) => Date.now() - e.at < effectLifetime(e.type))
           : old,
       );
       setToasts((old) =>
@@ -2395,6 +2410,14 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
   }, [engine, notify]);
   useEffect(() => {
     if (selectedId && !engine.getBody(selectedId)) {
+      // A star that explodes during a time jump hands the view to its remnant.
+      const nova = effects.findLast(
+        (effect) => effect.type === "supernova" && effect.bodyId === selectedId,
+      );
+      if (nova && engine.getBody(nova.remnantId)) {
+        setSelectedId(nova.remnantId);
+        return;
+      }
       setSelectedId(null);
       setHomeToken((v) => v + 1);
     }
@@ -2576,7 +2599,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
       data-body-type={selected?.type || "none"}
       style={{ "--accent": accent }}
     >
-      {activeEffect && (
+      {activeEffect && activeEffect.type !== "supernova" && (
         <div
           className={`cinematic-vfx cinematic-${activeEffect.type}`}
           key={activeEffect.id}

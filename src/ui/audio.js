@@ -72,9 +72,12 @@ const SOUND_DEFINITIONS = Object.freeze({
   supernova: {
     frequency: 45,
     endMultiplier: 0.5,
-    duration: 1.3,
+    duration: 2.6,
     type: "triangle",
     level: 0.14,
+    // Lands with the flash, which follows the star's collapse.
+    delay: 1.1,
+    rumble: true,
   },
   panelOpen: {
     frequency: 360,
@@ -123,6 +126,34 @@ function getAudioContext() {
   }
 }
 
+// Filtered noise that sinks in pitch. Small speakers can play it, unlike the
+// 45 Hz tone under it.
+function playRumble(audio, destination, start, duration, peak) {
+  const buffer = audio.createBuffer(1, Math.ceil(audio.sampleRate * duration), audio.sampleRate);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+
+  const source = audio.createBufferSource();
+  const filter = audio.createBiquadFilter();
+  const gain = audio.createGain();
+  source.buffer = buffer;
+  filter.type = "lowpass";
+  filter.frequency.setValueAtTime(900, start);
+  filter.frequency.exponentialRampToValueAtTime(70, start + duration);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(peak, start + 0.03);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + duration);
+  source.connect(filter);
+  filter.connect(gain);
+  gain.connect(destination);
+  source.onended = () => {
+    source.disconnect();
+    filter.disconnect();
+    gain.disconnect();
+  };
+  source.start(start);
+}
+
 export function playTone(kind = "click", volume = 0.25) {
   const definition = SOUND_DEFINITIONS[kind] || SOUND_DEFINITIONS.click;
   const safeVolume = clampVolume(volume);
@@ -132,7 +163,7 @@ export function playTone(kind = "click", volume = 0.25) {
   const audio = getAudioContext();
   if (!audio) return false;
 
-  const now = audio.currentTime;
+  const now = audio.currentTime + (definition.delay || 0);
   const duration = definition.duration;
 
   try {
@@ -165,6 +196,8 @@ export function playTone(kind = "click", volume = 0.25) {
     oscillator.connect(gain);
     if (!master) { master = audio.createGain(); master.gain.value = muted ? 0 : 1; master.connect(audio.destination); }
     gain.connect(master);
+    if (definition.rumble && audio.createBufferSource)
+      playRumble(audio, master, now, duration, peak);
 
     oscillator.addEventListener(
       "ended",

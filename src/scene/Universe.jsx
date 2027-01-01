@@ -1,5 +1,12 @@
 import { missionCameraOffset } from "../physics/voyager.js";
 import { Corona, LimbDarkening, SolarFlare } from "./SolarEffects.jsx";
+import Supernova from "./Supernova.jsx";
+import {
+  SUPERNOVA_BREAKOUT_MS,
+  SUPERNOVA_DURATION_MS,
+  SUPERNOVA_HOLD_MS,
+  supernovaFlash,
+} from "./effectTiming.js";
 import React, { useRef, useState, useEffect, useMemo } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import {
@@ -1040,7 +1047,7 @@ function EHAtmosphericBands({
 // Bright enough to model the day side without washing out its texture.
 const STAR_LIGHT = 5.5;
 
-function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settings, building }) {
+function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settings, building, revealAt = 0 }) {
   const group = useRef(),
     surface = useRef(),
     deformed = useRef(),
@@ -1084,6 +1091,13 @@ function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settin
     group.current.position.set(
       ...bodyPosition(body, engine, settings.compressed),
     );
+    // What a supernova leaves behind stays out of sight until the blast. Scaling
+    // instead of hiding keeps the light count, so no material has to recompile.
+    if (revealAt)
+      group.current.scale.setScalar(
+        Math.max(1e-4, THREE.MathUtils.smoothstep(Date.now() - revealAt, 0, 900)),
+      );
+    else if (group.current.scale.x !== 1) group.current.scale.setScalar(1);
     if (surface.current && !engine.paused) {
       const spin =
         Math.sign(body.angularVelocity.y || 1) *
@@ -1335,6 +1349,7 @@ function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settin
       )}
       {settings.labels &&
         showLabel &&
+        revealAt < Date.now() &&
         body.type !== "debris" &&
         (engine.bodies.length < 30 || body.metadata.texture || selected) && (
           <Html
@@ -1485,29 +1500,16 @@ function Effect({ effect, engine, compressed, settings }) {
   const ref = useRef(),
     light = useRef(),
     particles = useRef(),
-    core = useRef(),
-    shell = useRef(),
-    shell2 = useRef(),
-    shockwave = useRef(),
     materials = useRef([]),
     started = useRef(performance.now());
 
   const reduced = usePrefersReducedMotion();
-  const nova = effect.type === "supernova",
-    impactWave = effect.type === "impactWave",
+  const impactWave = effect.type === "impactWave",
     collision = effect.type === "collision",
     tidal = effect.type === "tidalDisruption",
     radius = effect.radius || 0.25;
 
   const cinematicShockwave = (() => {
-    if (nova) {
-      return {
-        color: "#fff1cf",
-        durationMs: 2900,
-        intensity: 1.7,
-        scale: 3.2,
-      };
-    }
     if (tidal) {
       return {
         color: "#a88cff",
@@ -1535,7 +1537,7 @@ function Effect({ effect, engine, compressed, settings }) {
     return null;
   })();
 
-  const PARTICLE_COUNT = nova ? 160 : 64;
+  const PARTICLE_COUNT = 64;
   const particlePositions = useMemo(
     () => new Float32Array(PARTICLE_COUNT * 3),
     [PARTICLE_COUNT],
@@ -1560,7 +1562,7 @@ function Effect({ effect, engine, compressed, settings }) {
     if (!ref.current) return;
 
     const age = (performance.now() - started.current) / 1000;
-    const duration = nova ? 3.15 : 3;
+    const duration = 3;
     const t = reduced ? 1 : THREE.MathUtils.clamp(age / duration, 0, 1);
 
     const star = engine.getBody(effect.bodyId);
@@ -1571,110 +1573,32 @@ function Effect({ effect, engine, compressed, settings }) {
     ref.current.position.set(...position);
     ref.current.visible = age <= duration;
 
-    if (nova) {
-      // Three-stage supernova: violent stellar swelling -> collapse/flash -> expanding ejecta.
-      const growth = THREE.MathUtils.smootherstep(t, 0.02, 0.48);
-      const burst = THREE.MathUtils.smootherstep(t, 0.40, 0.68);
-      const expansion = THREE.MathUtils.smootherstep(t, 0.50, 1);
-      const fade = 1 - THREE.MathUtils.smoothstep(t, 0.68, 1);
+    ref.current.scale.setScalar(0.1 + t * 3);
 
-      const swollen = THREE.MathUtils.lerp(0.75, 7.5, growth);
-      const collapse = THREE.MathUtils.lerp(7.5, 0.22, burst);
-      const coreScale = t < 0.48 ? swollen : collapse;
+    materials.current.forEach((m, i) => {
+      if (!m) return;
+      const fade = Math.pow(Math.max(0, 1 - t), 0.72);
+      m.opacity = fade * (i === 1 ? 0.12 : 0.8);
+    });
 
-      if (core.current) {
-        core.current.scale.setScalar(coreScale);
-        core.current.rotation.x += 0.035;
-        core.current.rotation.y += 0.052;
-        core.current.rotation.z += 0.021;
-      }
-
-      if (shell.current) {
-        const s = THREE.MathUtils.lerp(0.5, 1 + expansion * 13, expansion);
-        shell.current.scale.setScalar(s);
-        shell.current.rotation.y += 0.008;
-        shell.current.rotation.z -= 0.005;
-      }
-
-      if (shell2.current) {
-        const s = THREE.MathUtils.lerp(0.25, 1 + expansion * 9, expansion);
-        shell2.current.scale.setScalar(s);
-        shell2.current.rotation.x -= 0.006;
-      }
-
-      if (shockwave.current) {
-        shockwave.current.scale.setScalar(
-          THREE.MathUtils.lerp(0.08, 1 + expansion * 18, expansion),
+    if (particles.current && settings.quality !== "low") {
+      const positions = particles.current.geometry.attributes.position;
+      for (let i = 0; i < 64; i++) {
+        const z = 1 - (2 * (i + 0.5)) / 64,
+          angle = i * 2.399963,
+          r = radius * (1.1 + t * 2) * (0.7 + (i % 7) / 10);
+        positions.setXYZ(
+          i,
+          Math.sqrt(1 - z * z) * Math.cos(angle) * r,
+          z * r,
+          Math.sqrt(1 - z * z) * Math.sin(angle) * r,
         );
-        shockwave.current.material.opacity =
-          Math.sin(Math.min(1, expansion) * Math.PI) * 0.8 * fade;
       }
-
-      if (particles.current && settings.quality !== "low") {
-        const positions = particles.current.geometry.attributes.position;
-        const travel = THREE.MathUtils.lerp(0.2, 16, expansion);
-        for (let i = 0; i < PARTICLE_COUNT; i++) {
-          const d = particleDirections[i];
-          const turbulence =
-            1 +
-            Math.sin(i * 4.7 + age * 8) * 0.08 +
-            Math.sin(i * 1.91 + age * 13) * 0.04;
-          const dist =
-            radius *
-            travel *
-            turbulence *
-            (0.55 + ((i * 17) % 23) / 23);
-          positions.setXYZ(
-            i,
-            d.x * dist,
-            d.y * dist,
-            d.z * dist,
-          );
-        }
-        positions.needsUpdate = true;
-      }
-
-      if (materials.current[0])
-        materials.current[0].opacity =
-          Math.max(0, 1 - expansion * 0.75) * (0.55 + burst * 0.45);
-      if (materials.current[1])
-        materials.current[1].opacity = 0.08 + burst * 0.42 + expansion * 0.05;
-      if (materials.current[6])
-        materials.current[6].opacity = Math.max(0, expansion * fade) * 0.95;
-
-      if (light.current) {
-        const flash = Math.pow(Math.max(0, 1 - t / 0.72), 2);
-        light.current.intensity =
-          3 + flash * 95 + expansion * 5 * fade;
-      }
-    } else {
-      ref.current.scale.setScalar(0.1 + t * 3);
-
-      materials.current.forEach((m, i) => {
-        if (!m) return;
-        const fade = Math.pow(Math.max(0, 1 - t), 0.72);
-        m.opacity = fade * (i === 1 ? 0.12 : 0.8);
-      });
-
-      if (particles.current && settings.quality !== "low") {
-        const positions = particles.current.geometry.attributes.position;
-        for (let i = 0; i < 64; i++) {
-          const z = 1 - (2 * (i + 0.5)) / 64,
-            angle = i * 2.399963,
-            r = radius * (1.1 + t * 2) * (0.7 + (i % 7) / 10);
-          positions.setXYZ(
-            i,
-            Math.sqrt(1 - z * z) * Math.cos(angle) * r,
-            z * r,
-            Math.sqrt(1 - z * z) * Math.sin(angle) * r,
-          );
-        }
-        positions.needsUpdate = true;
-      }
-
-      if (light.current)
-        light.current.intensity = Math.max(0, (1 - t) * 7);
+      positions.needsUpdate = true;
     }
+
+    if (light.current)
+      light.current.intensity = Math.max(0, (1 - t) * 7);
   });
 
   return (
@@ -1689,93 +1613,28 @@ function Effect({ effect, engine, compressed, settings }) {
         />
       )}
 
-      {nova ? (
-        <>
-          <mesh ref={core}>
-            <icosahedronGeometry args={[radius * 0.58, 4]} />
-            <meshBasicMaterial
-              color="#fff7dc"
-              transparent
-              opacity={0.98}
-              depthWrite={false}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[radius * 2, radius * 0.035, 8, 96]} />
+        <meshBasicMaterial
+          ref={(m) => (materials.current[0] = m)}
+          color="#ed9862"
+          transparent
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </mesh>
 
-          <mesh ref={shell} scale={0.01}>
-            <sphereGeometry args={[radius * 0.72, 32, 24]} />
-            <meshBasicMaterial
-              ref={(m) => (materials.current[0] = m)}
-              color="#ff9d55"
-              transparent
-              opacity={0.7}
-              depthWrite={false}
-              side={THREE.BackSide}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-
-          <mesh ref={shell2} scale={0.01}>
-            <sphereGeometry args={[radius * 1.05, 28, 20]} />
-            <meshBasicMaterial
-              color="#ffdf9a"
-              transparent
-              opacity={0.3}
-              depthWrite={false}
-              side={THREE.DoubleSide}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-
-          <mesh ref={shockwave}>
-            <sphereGeometry args={[radius * 0.9, 32, 20]} />
-            <meshBasicMaterial
-              color="#ffe5b8"
-              transparent
-              opacity={0}
-              depthWrite={false}
-              side={THREE.BackSide}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-
-          <mesh rotation={[-Math.PI / 2, 0, 0]}>
-            <torusGeometry args={[radius * 1.5, radius * 0.045, 8, 96]} />
-            <meshBasicMaterial
-              color="#fff0ca"
-              transparent
-              opacity={0.7}
-              depthWrite={false}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-        </>
-      ) : (
-        <mesh rotation={[-Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[radius * 2, radius * 0.035, 8, 96]} />
-          <meshBasicMaterial
-            ref={(m) => (materials.current[0] = m)}
-            color="#ed9862"
-            transparent
-            depthWrite={false}
-            blending={THREE.AdditiveBlending}
-          />
-        </mesh>
-      )}
-
-      {!nova && (
-        <mesh>
-          <sphereGeometry args={[radius * 2, 24, 16]} />
-          <meshBasicMaterial
-            ref={(m) => (materials.current[1] = m)}
-            color="#ffd9a3"
-            transparent
-            opacity={0.08}
-            depthWrite={false}
-            blending={THREE.AdditiveBlending}
-          />
-        </mesh>
-      )}
+      <mesh>
+        <sphereGeometry args={[radius * 2, 24, 16]} />
+        <meshBasicMaterial
+          ref={(m) => (materials.current[1] = m)}
+          color="#ffd9a3"
+          transparent
+          opacity={0.08}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </mesh>
 
       {settings.quality !== "low" && (
         <points ref={particles}>
@@ -1787,8 +1646,8 @@ function Effect({ effect, engine, compressed, settings }) {
           </bufferGeometry>
           <pointsMaterial
             ref={(m) => (materials.current[6] = m)}
-            color={nova ? "#ffd8a1" : "#ffcc8b"}
-            size={radius * (nova ? 0.045 : 0.05)}
+            color="#ffcc8b"
+            size={radius * 0.05}
             sizeAttenuation
             transparent
             opacity={0.8}
@@ -1800,8 +1659,8 @@ function Effect({ effect, engine, compressed, settings }) {
 
       <pointLight
         ref={light}
-        color={nova ? "#fff0c4" : "#ffc59a"}
-        distance={nova ? 45 : 5}
+        color="#ffc59a"
+        distance={5}
       />
     </group>
   );
@@ -1923,6 +1782,8 @@ function CameraController({
     right = useMemo(() => new THREE.Vector3(), []),
     up = useMemo(() => new THREE.Vector3(), []),
     userZoomed = useRef(false),
+    userSteered = useRef(false),
+    watchingNova = useRef(false),
     navigationDive = useRef(null);
   const reduced = usePrefersReducedMotion();
 
@@ -1954,6 +1815,8 @@ function CameraController({
   useEffect(() => {
     moving.current = true;
     userZoomed.current = false;
+    userSteered.current = false;
+    watchingNova.current = false;
     focused.current = selectedId;
     focusPulse.current = reduced ? 0 : 1;
     positionVelocity.current.set(0, 0, 0);
@@ -1996,8 +1859,16 @@ function CameraController({
       targetVelocity.current.set(0, 0, 0);
     };
 
+    const onSteer = () => {
+      userSteered.current = true;
+    };
+
     orbit.domElement.addEventListener("wheel", onWheel, { passive: true });
-    return () => orbit.domElement.removeEventListener("wheel", onWheel);
+    orbit.domElement.addEventListener("pointerdown", onSteer);
+    return () => {
+      orbit.domElement.removeEventListener("wheel", onWheel);
+      orbit.domElement.removeEventListener("pointerdown", onSteer);
+    };
   }, []);
 
   useFrame((state, dt) => {
@@ -2016,8 +1887,8 @@ function CameraController({
       orbit.minDistance = 0.5;
     } else if (body) {
       target.current.set(...bodyPosition(body, engine, settings.compressed));
-      const r = visualRadius(body),
-        distance = Math.max(
+      const r = visualRadius(body);
+      let distance = Math.max(
           r * 7,
           body.type === "black hole"
             ? r * 10
@@ -2025,6 +1896,22 @@ function CameraController({
               ? 4
               : 0.5,
         );
+      // Watch a supernova from far enough back to see the whole cloud, then
+      // close in on what it left, unless the user has taken the camera.
+      const nova = effects.findLast(
+        (effect) =>
+          effect.type === "supernova" &&
+          effect.remnantId === body.id &&
+          Date.now() - effect.at < SUPERNOVA_HOLD_MS,
+      );
+      if (watchingNova.current && !nova && !userZoomed.current && !userSteered.current)
+        moving.current = true;
+      watchingNova.current = !!nova;
+      if (nova)
+        distance =
+          nova.radius *
+          (panelOpen ? 11.5 : 9.3) *
+          Math.max(1, (1.15 * size.height) / size.width);
       offset.current.set(distance * 0.9, distance * 0.4, distance);
       orbit.minDistance = Math.max(r * 1.85, 0.35);
       if (!moving.current) {
@@ -2117,12 +2004,13 @@ function CameraController({
 
     const recent = effects.findLast((effect) => effect.type !== "solarFlare");
     if (recent) {
-      const age = (Date.now() - recent.at) / 1000;
-      const duration = 1.0;
+      const nova = recent.type === "supernova";
+      const age = (Date.now() - recent.at - (nova ? SUPERNOVA_BREAKOUT_MS : 0)) / 1000;
+      const duration = nova ? 1.6 : 1.0;
       if (age >= 0 && age < duration && !reduced) {
         const envelope = Math.pow(1 - age / duration, 2);
         const intensity =
-          recent.type === "supernova" ? 0.065 : recent.type === "solarFlare" ? 0.018 : 0.032;
+          nova ? recent.radius * 0.035 : recent.type === "solarFlare" ? 0.018 : 0.032;
         const n1 = Math.sin(state.clock.elapsedTime * 72.0) * envelope * intensity;
         const n2 = Math.cos(state.clock.elapsedTime * 61.0) * envelope * intensity * 0.7;
         right.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
@@ -2287,7 +2175,8 @@ function ScreenCinematicFX({ effects, settings }) {
 
     const latest = effects.findLast((effect) => effect.type !== "solarFlare");
     const age = latest ? Math.max(0, (Date.now() - latest.at) / 1000) : 999;
-    const duration = latest?.type === "supernova" ? 3.15 : 1.05;
+    const nova = latest?.type === "supernova";
+    const duration = nova ? SUPERNOVA_DURATION_MS / 1000 : 1.05;
     if (!latest || age >= duration || reduced) {
       if (flash.current) flash.current.material.opacity = reduced ? 0 : 0;
       if (ring.current) ring.current.material.opacity = 0;
@@ -2297,9 +2186,15 @@ function ScreenCinematicFX({ effects, settings }) {
       return;
     }
 
+    if (nova) {
+      // The blast draws its own wave around the star; only the glare fills the screen.
+      flash.current.material.opacity = Math.pow(supernovaFlash(age * 1000), 2) * 0.12;
+      for (const layer of [ring, red, cyan, blue]) layer.current.material.opacity = 0;
+      return;
+    }
+
     const t = age / duration;
     const impact =
-      latest.type === "supernova" ? 1 :
       latest.type === "solarFlare" ? 0.48 :
       latest.type === "tidalDisruption" ? 0.68 : 0.62;
     const flashAmount = Math.pow(Math.max(0, 1 - t * 2.6), 2) * impact * 0.18;
@@ -2328,8 +2223,9 @@ function ScreenCinematicFX({ effects, settings }) {
 
   return (
     <group ref={group} renderOrder={999}>
+      {/* Oversized, because open panels shift the camera's view off centre. */}
       <mesh ref={flash}>
-        <planeGeometry args={[2, 2]} />
+        <planeGeometry args={[4, 4]} />
         <meshBasicMaterial
           color="#f7e5c6"
           transparent
@@ -2492,6 +2388,8 @@ function Scene({
       // Routine flares stay local to their star, without changing the entire
       // scene's bloom, grain, or chromatic aberration on every event.
       if (effect.type === "solarFlare") return max;
+      // The cloud lingers after the blast; the lens effects should not.
+      if (effect.type === "supernova" && Date.now() - effect.at > 4500) return max;
       const weight =
         effect.type === "supernova"
           ? 1
@@ -2507,6 +2405,15 @@ function Scene({
       return Math.max(max, weight);
     }, 0),
   );
+
+  const revealTimes = useMemo(() => {
+    const times = new Map();
+    for (const effect of effects)
+      if (effect.type === "supernova")
+        for (const id of [effect.remnantId, ...effect.ejectaIds])
+          times.set(id, effect.at + SUPERNOVA_BREAKOUT_MS + 300);
+    return times;
+  }, [effects]);
 
   const controls = useRef(),
     frameSample = useRef({ frames: 0, elapsed: 0 });
@@ -2617,6 +2524,7 @@ function Scene({
           onSelect={onSelect}
           settings={settings}
           building={!!buildTool}
+          revealAt={revealTimes.get(body.id)}
         />
       ))}
       {voyagerActive && <VoyagerJourneyContext progress={voyagerProgress} />}
@@ -2680,6 +2588,17 @@ function Scene({
           mapPosition={mapPosition}
           quality={settings.quality}
           reduced={reducedMotion}
+        />
+      ) : effect.type === "supernova" ? (
+        <Supernova
+          key={effect.id}
+          effect={effect}
+          engine={engine}
+          compressed={settings.compressed}
+          mapPosition={mapPosition}
+          quality={settings.quality}
+          reduced={reducedMotion}
+          lightBase={STAR_LIGHT}
         />
       ) : (
         <Effect
