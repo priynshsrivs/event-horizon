@@ -11,6 +11,7 @@ import PhysicsEngine, {
 import { CHAPTERS, initializeChapter } from "./physics/story.js";
 import voyagerStoryData from "./data/stories.json";
 const voyagerStory = { "voyager-1-journey": presentMission(voyagerStoryData["voyager-1-journey"]) };
+import { textureUrl } from "./scene/surfaceTextures.js";
 import Universe, { preloadRequiredTexture } from "./scene/Universe.jsx";
 import { mapPosition, visualRadius } from "./scene/coordinates.js";
 import Icon from "./ui/Icon.jsx";
@@ -2766,11 +2767,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
                     style={{
                       "--planet-color": b.metadata.color || "#97b5c1",
                       backgroundImage: b.metadata.texture
-                        ? `url(${
-                            b.metadata.texture === "ganymede"
-                              ? "/cinematic/nasa/textures/Jupiter%20-%20Ganymede/Jupiter%20-%20Ganymede.webp"
-                              : `/textures/${b.metadata.texture}.jpg`
-                          })`
+                        ? `url(${textureUrl(b.metadata.texture)})`
                         : undefined,
                     }}
                   />
