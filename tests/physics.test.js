@@ -57,7 +57,7 @@ test("solar system is stable and Moon remains associated with Earth for a year",
   e.createScenario();
   e.settings.autoFlares = false;
   for (let i = 0; i < 32768; i++) e.step(undefined, { record: false });
-  assert.equal(e.bodies.length, 10);
+  assert.equal(e.bodies.length, 11);
   const distance = e
     .getBody("moon")
     .position.distanceTo(e.getBody("earth").position);

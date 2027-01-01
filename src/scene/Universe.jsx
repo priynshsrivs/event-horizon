@@ -916,6 +916,17 @@ function EarthLayers({ radius, body, engine, settings }) {
   );
 }
 
+// A missing or broken model file shows the fallback instead of blanking the scene.
+class ModelBoundary extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
+
 function BlackHoleVisual({ body, radius, settings, engine }) {
   return (
     <BlackHoleCinematic
@@ -2661,14 +2672,30 @@ function Scene({
       ))}
       {voyagerActive && <VoyagerJourneyContext progress={voyagerProgress} />}
       {voyagerActive && engine.getBody("voyager-1") && (
-        <NASACinematicAssets
-          active
-          voyagerPosition={sampleVoyagerDisplayPosition(voyagerProgress)}
-          selected={selectedId === "voyager-1"}
-          onSelect={(id) => {
-            if (id === "voyager-1") onSelect("voyager-1");
-          }}
-        />
+        <ModelBoundary
+          fallback={
+            <Voyager
+              active
+              visible
+              scale={0.72}
+              selected={selectedId === "voyager-1"}
+              position={sampleVoyagerDisplayPosition(voyagerProgress)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelect("voyager-1");
+              }}
+            />
+          }
+        >
+          <NASACinematicAssets
+            active
+            voyagerPosition={sampleVoyagerDisplayPosition(voyagerProgress)}
+            selected={selectedId === "voyager-1"}
+            onSelect={(id) => {
+              if (id === "voyager-1") onSelect("voyager-1");
+            }}
+          />
+        </ModelBoundary>
       )}
             {settings.links &&
         bodies
