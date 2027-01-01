@@ -147,7 +147,7 @@
 
 /* Tablets and phones: planets become a swipeable strip above the controls. */
 @media (max-width: 850px) {
-  .app { --obs-side: 16px; }
+  .app { --obs-side: 16px; min-height: 0; }
   .view-tools { top: calc(var(--obs-head) + 104px) !important; left: var(--obs-side) !important; bottom: auto !important; transform: none !important; }
   .view-tools .button { height: 40px; padding: 0 11px; }
   .observation { top: calc(var(--obs-head) + 14px) !important; }
