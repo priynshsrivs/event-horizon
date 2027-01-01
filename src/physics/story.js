@@ -126,7 +126,7 @@ export function initializeChapter(engine, index) {
           (engine.random() - 0.5) * 0.5,
           r * Math.sin(angle),
         ],
-        velocity: [-Math.sin(angle) * 0.3, 0, Math.cos(angle) * 0.3],
+        velocity: [Math.sin(angle) * 0.3, 0, -Math.cos(angle) * 0.3],
         metadata: { visualSize: 0.05, color: i % 2 ? "#ffd3a0" : "#9bcced" },
       });
     }
@@ -160,7 +160,7 @@ export function initializeChapter(engine, index) {
       radius: EARTH_RADIUS_M / AU_M,
       position: [0, 0, 0],
       collisionMode: "auto",
-      metadata: { texture: "earth", visualSize: 0.15, displayScale: 1500 },
+      metadata: { texture: "molten", visualSize: 0.15, displayScale: 1500 },
     });
     engine.spawnBody("planet", {
       id: "theia",

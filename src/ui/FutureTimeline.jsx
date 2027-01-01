@@ -1,13 +1,14 @@
 import React, { useState, useRef } from 'react';
-import { TIME_UNITS, toYears, formatYears } from '../physics/timeline.js';
+import { TIME_UNITS, toYears } from '../physics/timeline.js';
 
 export default function FutureTimeline({ engine, onChange, act }) {
   const [amount, setAmount] = useState('250');
   const [unit, setUnit] = useState('years');
   const start = useRef(null);
   const epoch = useRef(new Date().getUTCFullYear());
+  const year = epoch.current + engine.time;
   return <details className="future-timeline">
-    <summary>Future timeline · elapsed {formatYears(engine.time)} · year {Number((epoch.current + engine.time).toFixed(2)).toLocaleString('en-US')}</summary>
+    <summary>Jump to the future <span>Year {year.toLocaleString('en-US', { maximumFractionDigits: 2, useGrouping: year >= 10000 })}</span></summary>
     <div className="future-inputs">
       <label>Advance by <input aria-label="Future amount" type="number" min="0" value={amount} onChange={e => setAmount(e.target.value)} /></label>
       <select aria-label="Future time unit" value={unit} onChange={e => setUnit(e.target.value)}>{Object.keys(TIME_UNITS).map(u => <option key={u} value={u}>{u === 'days' || u === 'years' ? u : `${u} years`}</option>)}</select>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { appendVisualEffect } from "./scene/effectTiming.js";
+import { appendVisualEffect, effectLifetime } from "./scene/effectTiming.js";
 import PhysicsEngine, {
   AU_M,
   SOLAR_MASS_KG,
@@ -11,10 +11,12 @@ import PhysicsEngine, {
 import { CHAPTERS, initializeChapter } from "./physics/story.js";
 import voyagerStoryData from "./data/stories.json";
 const voyagerStory = { "voyager-1-journey": presentMission(voyagerStoryData["voyager-1-journey"]) };
+import { textureUrl } from "./scene/surfaceTextures.js";
 import Universe, { preloadRequiredTexture } from "./scene/Universe.jsx";
 import { mapPosition, visualRadius } from "./scene/coordinates.js";
 import Icon from "./ui/Icon.jsx";
 import { playTone, getMuted, setMuted, subscribeAudio, mountAudio, setAudioVolume } from "./ui/audio.js";
+import { TransitionManager, useTransition, transitionTypeForPanel, transitionTypeForObject } from "./ui/TransitionManager.jsx";
 import FutureTimeline from "./ui/FutureTimeline.jsx";
 import VoyagerMissionPanel from "./ui/VoyagerMissionPanel.jsx";
 import { presentMission, missionYearAt, estimateVoyagerDistance, missionPlaybackProgress } from "./physics/voyager.js";
@@ -55,6 +57,39 @@ const eventLabels = {
   rocheLimitBreach: "Roche limit breached",
 };
 const STORY_CHAPTERS = CHAPTERS;
+
+// Lists each moon directly after the body it orbits.
+// A small star can leave a black hole drawn larger than itself, so the blast is
+// sized to clear whichever is bigger.
+const supernovaDetails = ({ star, remnant, ejecta }) => ({
+  color: star.metadata.color,
+  starRadius: visualRadius(star),
+  radius: Math.max(
+    visualRadius(star),
+    remnant.type === "black hole" ? visualRadius(remnant) : 0,
+  ),
+  remnantId: remnant.id,
+  ejectaIds: ejecta.map((body) => body.id),
+});
+const explorerOrder = (bodies) => {
+  const listed = bodies.filter((b) => b.type !== "debris");
+  const ids = new Set(listed.map((b) => b.id));
+  const isChild = (b) => b.type === "moon" && ids.has(b.metadata.primaryId);
+  return listed
+    .filter((b) => !isChild(b))
+    .flatMap((b) => [
+      b,
+      ...listed.filter((m) => isChild(m) && m.metadata.primaryId === b.id),
+    ])
+    .slice(0, 50);
+};
+const explorerDetail = (body, sun) => {
+  if (body.type === "moon") return "Moon";
+  if (body.type === "star") return "Star";
+  if (!sun || body === sun) return "";
+  const distance = body.position.distanceTo(sun.position);
+  return `${distance.toFixed(distance < 10 ? 2 : 1)} AU`;
+};
 
 const EXOTIC_TYPES = [
   "asteroid",
@@ -805,11 +840,13 @@ function GodPanel({
                 const star =
                   selected && isStar(selected)
                     ? selected
-                    : engine.bodies.find(isStar);
+                    : engine.bodies.find((b) => engine.supernovaEligibility(b.id).eligible) ||
+                      engine.bodies.find(isStar);
                 if (!star) throw new Error("Create or select a star first.");
                 const remnant = engine.triggerSupernova(star.id);
                 if (!remnant) throw new Error(engine.supernovaEligibility(star.id).reason);
-                onSelect(remnant.id);
+                // The blast is the transition; a screen wipe would cover it.
+                onSelect(remnant.id, { transition: false });
               })
             }
           >
@@ -1176,6 +1213,10 @@ const SPLASH_STAGE_THREE_IMAGE = "/textures/splash/images-2.jpeg";
 
 const CRITICAL_BOOT_ASSETS = [
   { type: "texture", name: "sun", url: "/textures/sun.jpg", label: "SUN SURFACE" },
+  { type: "nasa-model", url: "/cinematic/nasa/models/Voyager Probe (B)/Voyager Probe (B).glb", label: "NASA VOYAGER MODEL" },
+  { type: "nasa-model", url: "/cinematic/nasa/models/Cassini Assembly/Cassini Assembly.glb", label: "NASA CASSINI MODEL" },
+  { type: "nasa-model", url: "/cinematic/nasa/models/Saturn V/Saturn V.glb", label: "NASA SATURN V MODEL" },
+  { type: "nasa-model", url: "/cinematic/nasa/models/Mars 2020 Perseverance Rover/Mars 2020 Perseverance Rover.glb", label: "NASA PERSEVERANCE MODEL" },
   { type: "image", url: SPLASH_STAGE_ONE_IMAGE, label: "SPLASH IMAGE 01" },
   { type: "image", url: SPLASH_STAGE_TWO_IMAGE, label: "SPLASH IMAGE 02" },
   { type: "image", url: SPLASH_STAGE_THREE_IMAGE, label: "SPLASH IMAGE 03" },
@@ -1187,6 +1228,18 @@ const CRITICAL_BOOT_ASSETS = [
 async function preloadCriticalAsset(asset) {
   if (asset.type === "texture") {
     await preloadRequiredTexture(asset.name);
+    return;
+  }
+  if (asset.type === "nasa-model") {
+    // Optional: these large files are not in the repository, and the Voyager
+    // mission falls back to the built-in spacecraft without them.
+    try {
+      const response = await fetch(asset.url, { cache: "force-cache" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      await response.arrayBuffer();
+    } catch (error) {
+      console.warn(`Optional model unavailable: ${asset.url} (${error.message})`);
+    }
     return;
   }
   if (asset.type === "font") {
@@ -1928,7 +1981,37 @@ function SplashScreen({ onEnter }) {
   );
 }
 
-function SimulationApp() {
+function TransitioningSimulationApp() {
+  const { transition } = useTransition();
+  const navigationSerial = useRef(0);
+  const [navigationLock, setNavigationLock] = useState(false);
+
+  const runNavigation = useCallback((type, action) => {
+    const serial = ++navigationSerial.current;
+    setNavigationLock(true);
+
+    const finish = () => {
+      if (navigationSerial.current === serial) setNavigationLock(false);
+    };
+
+    Promise.resolve(
+      transition(type, {
+        onSwap: () => {
+          if (navigationSerial.current === serial) action?.();
+        },
+      }),
+    ).finally(finish);
+  }, [transition]);
+
+  return (
+    <SimulationApp
+      navigateTransition={runNavigation}
+      navigationLock={navigationLock}
+    />
+  );
+}
+
+function SimulationApp({ navigateTransition = null, navigationLock = false } = {}) {
   const [engine] = useState(() => {
     const e = new PhysicsEngine();
     e.createScenario();
@@ -1999,11 +2082,26 @@ function SimulationApp() {
     if (key === "sound") setMuted(!value);
     setSettings((old) => ({ ...old, [key]: value }));
   };
-  const select = useCallback((id) => {
-    setSelectedId(id);
-    if (settingsRef.current.sound)
-      playTone("selection", settingsRef.current.volume);
-  }, []);
+  const select = useCallback((id, options = {}) => {
+    const shouldTransition = options.transition !== false && Boolean(navigateTransition);
+    if (id === selectedId && shouldTransition) return;
+
+    const applySelection = () => {
+      setSelectedId(id);
+      if (settingsRef.current.sound)
+        playTone("selection", settingsRef.current.volume);
+    };
+
+    if (shouldTransition && id) {
+      const body = engine.getBody(id);
+      if (body) {
+        navigateTransition(transitionTypeForObject(body), applySelection);
+        return;
+      }
+    }
+
+    applySelection();
+  }, [engine, navigateTransition, selectedId]);
   const home = () => {
     setSelectedId(null);
     setEnduranceFocused(false);
@@ -2132,14 +2230,19 @@ function SimulationApp() {
       setChapter(index);
       setStoryProgress(0);
       storyRef.current = { active: true, chapter: index, progress: 0 };
-      select(initializeChapter(engine, engineChapterIndex));
+      select(initializeChapter(engine, engineChapterIndex), { transition: false });
       setHomeToken((v) => v + 1);
       onChange();
     },
     [engine, select, onChange],
   );
   const openPanel = useCallback(
-    (name) => {
+    (name, options = {}) => {
+      const shouldTransition = options.transition !== false && Boolean(navigateTransition);
+      if (shouldTransition) {
+        navigateTransition(transitionTypeForPanel(name), () => openPanel(name, { transition: false }));
+        return;
+      }
       setShowSettings(false);
       setBuildTool(null);
       setBuildOpen(false);
@@ -2158,7 +2261,7 @@ function SimulationApp() {
       }
       onChange();
     },
-    [engine, closeStory, startChapter, onChange],
+    [engine, closeStory, startChapter, onChange, navigateTransition],
   );
   const beginBuild = (type) => {
     if (storyRef.current.active) closeStory();
@@ -2249,8 +2352,8 @@ function SimulationApp() {
           ].slice(0, 50),
         );
         if (
+          // Routine flares are already visible on the star and in the event feed.
           [
-            "solarFlare",
             "supernova",
             "tidalDisruption",
             "wormholeTransit",
@@ -2277,6 +2380,7 @@ function SimulationApp() {
             bodyId: event.star?.id,
             position: event.position?.clone() || new Vector3(),
             radius: event.star ? visualRadius(event.star) : 0.15,
+            ...(event.type === "supernova" && supernovaDetails(event)),
             rotation: event.flare?.direction?.map((n) => n * Math.PI * 2),
             at: Date.now(),
           },
@@ -2285,8 +2389,8 @@ function SimulationApp() {
     const timer = setInterval(() => {
       refresh((v) => v + 1);
       setEffects((old) =>
-        old.some((e) => Date.now() - e.at > 7500)
-          ? old.filter((e) => Date.now() - e.at < 7500)
+        old.some((e) => Date.now() - e.at > effectLifetime(e.type))
+          ? old.filter((e) => Date.now() - e.at < effectLifetime(e.type))
           : old,
       );
       setToasts((old) =>
@@ -2307,6 +2411,14 @@ function SimulationApp() {
   }, [engine, notify]);
   useEffect(() => {
     if (selectedId && !engine.getBody(selectedId)) {
+      // A star that explodes during a time jump hands the view to its remnant.
+      const nova = effects.findLast(
+        (effect) => effect.type === "supernova" && effect.bodyId === selectedId,
+      );
+      if (nova && engine.getBody(nova.remnantId)) {
+        setSelectedId(nova.remnantId);
+        return;
+      }
       setSelectedId(null);
       setHomeToken((v) => v + 1);
     }
@@ -2394,7 +2506,7 @@ function SimulationApp() {
     setStoryProgress(value);
     setSeeking(true);
     engine.pause();
-    select(initializeChapter(engine, index));
+    select(initializeChapter(engine, index), { transition: false });
     engine.pause();
     onChange();
     const duration =
@@ -2488,7 +2600,7 @@ function SimulationApp() {
       data-body-type={selected?.type || "none"}
       style={{ "--accent": accent }}
     >
-      {activeEffect && (
+      {activeEffect && activeEffect.type !== "supernova" && (
         <div
           className={`cinematic-vfx cinematic-${activeEffect.type}`}
           key={activeEffect.id}
@@ -2584,15 +2696,6 @@ function SimulationApp() {
           </button>
         </div>
       </header>
-      {!selected && !storyRef.current.active && !voyagerMode && (
-        <div
-          className="solar-system-reference"
-          aria-hidden="true"
-          style={{
-            backgroundImage: "url(/textures/solarsystem.avif)",
-          }}
-        />
-      )}
       {enduranceFocused && enduranceVisible && (
         <aside className="endurance-card">
           <button className="icon-button endurance-close" aria-label="Close Endurance card" onClick={() => setEnduranceFocused(false)}>×</button>
@@ -2643,6 +2746,7 @@ function SimulationApp() {
       <nav className="object-browser" aria-label="Celestial bodies">
         <button
           className="browser-heading"
+          aria-expanded={showObjects}
           onClick={() => setShowObjects((v) => !v)}
         >
           <span>EXPLORER</span>
@@ -2653,12 +2757,9 @@ function SimulationApp() {
         </button>
         {showObjects && (
           <div className="object-list">
-            {engine.bodies
-              .filter((b) => b.type !== "debris")
-              .slice(0, 50)
-              .map((b) => (
+            {explorerOrder(engine.bodies).map((b) => (
                 <button
-                  className={selectedId === b.id ? "active" : ""}
+                  className={`${selectedId === b.id ? "active" : ""} ${b.type === "moon" ? "moon" : ""}`}
                   key={b.id}
                   onClick={() => select(b.id)}
                 >
@@ -2666,7 +2767,7 @@ function SimulationApp() {
                     style={{
                       "--planet-color": b.metadata.color || "#97b5c1",
                       backgroundImage: b.metadata.texture
-                        ? `url(/textures/${b.metadata.texture}.jpg)`
+                        ? `url(${textureUrl(b.metadata.texture)})`
                         : undefined,
                     }}
                   />
@@ -2674,13 +2775,7 @@ function SimulationApp() {
                   {selectedId === b.id ? (
                     <Icon name="chevron" size={11} />
                   ) : (
-                    <small>
-                      {b.type === "star"
-                        ? "STAR"
-                        : b.type === "moon"
-                          ? "MOON"
-                          : ""}
-                    </small>
+                    <small>{explorerDetail(b, engine.getBody("sun"))}</small>
                   )}
                 </button>
               ))}
@@ -2719,8 +2814,8 @@ function SimulationApp() {
           ["story", "story", "Story"],
           ["whatif", "branch", "What if"],
           ["physics", "physics", "Physics"],
-          ["voyager", "story", "Voyager"],
-          ["nebula", "physics", "Nebula"],
+          ["voyager", "voyager", "Voyager"],
+          ["nebula", "nebula", "Nebula"],
         ].map(([key, icon, label]) => (
           <button
             className={panel === key ? "active" : ""}
@@ -2729,7 +2824,9 @@ function SimulationApp() {
               if (panel === key) {
                 if (key === "story") closeStory();
                 setPanel(null);
-              } else openPanel(key);
+              } else {
+                openPanel(key);
+              }
             }}
             title={label}
           >
@@ -2937,7 +3034,7 @@ function SimulationApp() {
             </button>
             <span className="eyebrow">A UNIVERSE TO EXPLORE</span>
             <p>Click a planet to get closer.</p>
-            <small>Drag to orbit · Scroll to zoom · Right-drag to pan</small>
+            <small>Drag to orbit · Scroll to zoom · Press ? for shortcuts</small>
           </div>
         )}
         <div className="event-log">
@@ -2946,7 +3043,7 @@ function SimulationApp() {
             EVENT FEED <span>{log.length.toString().padStart(2, "0")}</span>
           </div>
           {log.length ? (
-            log.slice(0, 5).map((item) => (
+            log.slice(0, 3).map((item) => (
               <div className="log-item" key={item.id}>
                 <time>+{(item.time * 365.25).toFixed(1)}d</time>
                 <span>{item.message}</span>
@@ -3176,8 +3273,8 @@ function SimulationApp() {
               <Icon name="undo" size={16} />
             </button>
           </div>
-          <FutureTimeline engine={engine} onChange={onChange} act={act} />
           <div className="history-track">
+            <span>HISTORY</span>
             <input
               aria-label="Simulation history"
               type="range"
@@ -3197,6 +3294,7 @@ function SimulationApp() {
                 : `${fmt(engine.timeScale * 365.25, 2)} DAYS / SECOND`}
             </span>
           </div>
+          <FutureTimeline engine={engine} onChange={onChange} act={act} />
         </section>
       )}
       <footer className="footer">
@@ -3275,5 +3373,5 @@ export default function App() {
         onRetry={() => setBootAttempt((v) => v + 1)}
       />
     );
-  return showSplash ? <SplashScreen onEnter={finishSplash} /> : <SimulationApp />;
+  return showSplash ? <SplashScreen onEnter={finishSplash} /> : <TransitionManager><TransitioningSimulationApp /></TransitionManager>;
 }

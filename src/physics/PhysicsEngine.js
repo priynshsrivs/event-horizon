@@ -59,6 +59,10 @@ const STARS = new Set([
   "magnetar",
 ]);
 export const isStar = (body) => STARS.has(body.type);
+// Close passes of these bodies need steps far shorter than the fixed step.
+const COMPACT = new Set(["black hole", "neutron star", "magnetar"]);
+const CLOSE_STEP_FRACTION = 0.02;
+const MAX_CLOSE_SUBDIVISION = 65536;
 
 export class Vector3 {
   constructor(x = 0, y = 0, z = 0) {
@@ -379,6 +383,8 @@ export class PhysicsEngine {
     this.gravityMultiplier = 1;
     this.fixedDt = clamp(finite(options.fixedDt, DEFAULT_FIXED_DT), MIN_FIXED_DT, 1 / 2048);
     this.maxSubsteps = options.maxSubsteps || 128;
+    // Integrator evaluations allowed per update() while resolving close passes.
+    this.maxCloseSubsteps = options.maxCloseSubsteps || 3000;
     this.softening = 1e-8;
     this.maxBodies = options.maxBodies || 128;
     this.accumulator = 0;
@@ -400,6 +406,7 @@ export class PhysicsEngine {
     };
     this.seed = 2026;
     this._environmentCounter = 0;
+    this._environmentTime = 0;
     this.initialState = null;
   }
   random() {
@@ -537,9 +544,53 @@ export class PhysicsEngine {
       }
     }
   }
+  // Longest step that resolves every pair involving a compact body: a small
+  // fraction of the local dynamical time sqrt(r^3 / GM), also limited by the
+  // crossing time r / v for fast flybys. Infinity when no compact body exists.
+  closeEncounterStep() {
+    let limit = Infinity;
+    for (const a of this.bodies) {
+      if (!a.active || !a.enabled || !COMPACT.has(a.type)) continue;
+      for (const b of this.bodies) {
+        if (b === a || !b.active || !b.enabled || b.type === "wormhole") continue;
+        const soft = a.metadata.softening || b.metadata.softening || 0;
+        const r = Math.max(
+          Math.sqrt(a.position.distanceToSquared(b.position) + soft ** 2),
+          a.radius,
+        );
+        const mu = G * this.gravityMultiplier * (a.mass + b.mass);
+        const rate = Math.sqrt(
+          mu / r ** 3 + a.velocity.distanceToSquared(b.velocity) / r ** 2,
+        );
+        if (rate > 0) limit = Math.min(limit, CLOSE_STEP_FRACTION / rate);
+      }
+    }
+    return limit;
+  }
   step(dt = this.fixedDt, { record = true, environment = true } = {}) {
-    if (!Number.isFinite(dt) || dt <= 0) return;
+    if (!Number.isFinite(dt) || dt <= 0) return 0;
     dt = Math.min(dt, this.fixedDt);
+    const floor = dt / MAX_CLOSE_SUBDIVISION;
+    let remaining = dt,
+      count = 0;
+    while (remaining > 0 && !this.paused) {
+      let h = Math.max(this.closeEncounterStep(), floor);
+      // Absorb a rounding-sized tail into the last substep.
+      if (h >= remaining * (1 - 1e-9)) h = remaining;
+      this.integrate(h);
+      remaining -= h;
+      count++;
+    }
+    this._environmentTime += dt - remaining;
+    if (environment && ++this._environmentCounter % 16 === 0) {
+      this.updateEnvironment(this._environmentTime);
+      this._environmentTime = 0;
+    }
+    if (record && this.time - this.lastHistoryTime >= this.historyInterval)
+      this.recordHistory();
+    return count;
+  }
+  integrate(dt) {
     this.calculateAccelerations();
     for (const b of this.bodies) {
       if (!b.active || !b.enabled) continue;
@@ -581,10 +632,6 @@ export class PhysicsEngine {
     this.time += dt;
     this.handlePortalsAndCaptures();
     if (this.settings.collisions) this.handleCollisions();
-    if (environment && ++this._environmentCounter % 16 === 0)
-      this.updateEnvironment(dt * 16);
-    if (record && this.time - this.lastHistoryTime >= this.historyInterval)
-      this.recordHistory();
   }
   update(realDelta) {
     if (this.paused) return;
@@ -604,13 +651,23 @@ export class PhysicsEngine {
       this.accumulator = max;
     }
     this.lastSubsteps = 0;
+    let budget = this.maxCloseSubsteps;
     while (
       this.accumulator >= this.fixedDt &&
       this.lastSubsteps < this.maxSubsteps
     ) {
-      this.step();
-      this.accumulator -= this.fixedDt;
+      // Deep in a compact body's field even one fixed step can cost more than a
+      // frame allows, so advance less time instead of integrating inaccurately.
+      const dt = Math.min(this.fixedDt, this.closeEncounterStep() * budget);
+      budget -= this.step(dt);
+      this.accumulator -= dt;
       this.lastSubsteps++;
+      if (this.paused) break;
+      if (budget <= 0 || dt < this.fixedDt) {
+        this.droppedTime += this.accumulator;
+        this.accumulator = 0;
+        break;
+      }
     }
   }
   // Swept relative segment prevents small, fast projectiles tunneling between steps.
@@ -656,12 +713,12 @@ export class PhysicsEngine {
     const localUp = vector.dot(sourceBasis.up);
     const localNormal = vector.dot(sourceBasis.normal);
 
-    // A traveller exits the destination portal through its outward side, so
-    // the destination normal is flipped. Tangential components retain their
-    // orientation in the portal-local frame.
+    // A traveller exits the destination portal through its outward side: a half
+    // turn about "up". Both normal and right flip, which keeps this a rotation;
+    // flipping the normal alone would mirror sideways motion.
     return targetBasis.right
       .clone()
-      .multiplyScalar(localRight)
+      .multiplyScalar(-localRight)
       .addScaledVector(targetBasis.up, localUp)
       .addScaledVector(targetBasis.normal, -localNormal);
   }
@@ -1359,12 +1416,25 @@ export class PhysicsEngine {
       },
     });
     const scale = initialMass / retained;
+    // Found before anything moves: satellites travel with their planet.
+    const satellites = this.bodies
+      .filter((b) => b !== remnant && b.enabled && b.active)
+      .map((body) => ({ body, host: this.findOrbitHost(body, remnant) }))
+      .filter(({ host }) => host !== remnant)
+      .map(({ body, host }) => ({
+        body,
+        host,
+        r: body.position.clone().sub(host.position),
+        v: body.velocity.clone().sub(host.velocity),
+      }))
+      .sort((a, b) => b.body.mass - a.body.mass);
+    const isSatellite = new Set(satellites.map(({ body }) => body));
     for (const body of this.bodies) {
       if (body === remnant || !body.active || !body.enabled) continue;
       const radiusVector = body.position.clone().sub(remnant.position);
       const r = radiusVector.length();
       const orbitLike = body.metadata.primaryId === star.id || (body.type === "planet" && r < 20);
-      if (r <= 0 || !orbitLike) continue;
+      if (r <= 0 || !orbitLike || isSatellite.has(body)) continue;
       const radial = radiusVector.clone().normalize();
       const velocity = body.velocity.clone().sub(remnant.velocity);
       const radialVelocity = radial.clone().multiplyScalar(velocity.dot(radial));
@@ -1372,6 +1442,10 @@ export class PhysicsEngine {
       body.position.copy(remnant.position).addScaledVector(radiusVector, scale);
       body.velocity.copy(remnant.velocity).addScaledVector(radialVelocity, 1).addScaledVector(tangentialVelocity, retained / initialMass);
       body.metadata.orbitAdjustedForStellarMassLoss = true;
+    }
+    for (const { body, host, r, v } of satellites) {
+      body.position.copy(host.position).add(r);
+      body.velocity.copy(host.velocity).add(v);
     }
     const shellSource = star.clone();
     shellSource.mass = Math.max(removedMass, 1e-12);
@@ -1394,12 +1468,14 @@ export class PhysicsEngine {
     const mass = Math.max(star.metadata.initialMass ?? star.mass, 1e-9);
     const age = Math.max(0, finite(elapsedYears));
     if (mass >= 8) return { phase: "massive-main-sequence", ageYears: age, radiusSolar: Math.max(1, mass ** 0.8), luminositySolar: Math.max(1, mass ** 3.5), temperature: star.temperature };
+    // The giant branch starts from this star's own main-sequence state.
+    const main = this.stellarModel(mass), radiusSolar = mass ** 0.8;
     const giantStart = mass >= 0.9 && mass <= 1.1 ? 3.8e9 : 1e10 / mass ** 2.5;
     if (age >= giantStart) {
       const late = clamp((age - giantStart) / (giantStart * 0.3157894737), 0, 1);
-      return { phase: late < 0.68 ? "red-giant-branch" : "asymptotic-giant-branch", ageYears: age, radiusSolar: 1 + 199 * late, luminositySolar: 1 + 1800 * late, temperature: 5772 - 2772 * late };
+      return { phase: late < 0.68 ? "red-giant-branch" : "asymptotic-giant-branch", ageYears: age, radiusSolar: radiusSolar + 199 * late, luminositySolar: main.luminosity + 1800 * mass ** 1.5 * late, temperature: main.temperature + (3000 - main.temperature) * late };
     }
-    return { phase: "main-sequence", ageYears: age, radiusSolar: 1, luminositySolar: this.stellarModel(mass).luminosity, temperature: this.stellarModel(mass).temperature };
+    return { phase: "main-sequence", ageYears: age, radiusSolar, luminositySolar: main.luminosity, temperature: main.temperature };
   }
   applyDeepTime(elapsedYears = this.time, { destroyEngulfed = true } = {}) {
     const target = clamp(finite(elapsedYears), 0, DEEP_TIME_MAX_YEARS);
@@ -1441,12 +1517,29 @@ export class PhysicsEngine {
     this.emit("deepTime", { targetYears: target, changes });
     return changes;
   }
+  // The body this one actually orbits: the nearest heavier body whose Hill
+  // sphere contains it on a bound orbit, otherwise the dominant mass.
+  findOrbitHost(body, dominant) {
+    let host = dominant,
+      nearest = Infinity;
+    for (const candidate of this.bodies) {
+      if (candidate === body || candidate === dominant || candidate.mass <= body.mass || !candidate.enabled || !candidate.active || candidate.type === "dark matter halo") continue;
+      const d = body.position.distanceTo(candidate.position);
+      const hill = candidate.position.distanceTo(dominant.position) * Math.cbrt(candidate.mass / (3 * dominant.mass));
+      if (d >= hill || d >= nearest) continue;
+      if (!this.calculateOrbitalElements(body, candidate)?.bound) continue;
+      host = candidate;
+      nearest = d;
+    }
+    return host;
+  }
   advanceFuture(years) {
     if (!Number.isFinite(years) || years < 0 || this.time + years > DEEP_TIME_MAX_YEARS) throw new RangeError("Future time must be finite, nonnegative and within 100 billion years.");
     if (years === 0) return [];
     const target = this.time + years;
     // Short advances retain the full integrator; work is capped at 512 steps.
-    if (years <= this.fixedDt * 512) {
+    // A deep compact-body orbit would need too many; the exact ellipse suits it.
+    if (years <= this.fixedDt * 512 && this.closeEncounterStep() > this.fixedDt / 64) {
       let remaining = years;
       while (remaining > 1e-15) {
         const dt = Math.min(remaining, this.fixedDt);
@@ -1457,16 +1550,24 @@ export class PhysicsEngine {
       const primary = this.bodies.filter(b => b.enabled && b.active).reduce((a,b) => !a || b.mass > a.mass ? b : a, null);
       if (primary) {
         const updates = this.bodies.filter(b => b !== primary && b.enabled && b.active).map(body => {
-          const r = body.position.clone().sub(primary.position);
-          const v = body.velocity.clone().sub(primary.velocity);
-          const orbit = advanceEllipse(r.toArray(), v.toArray(), G*(primary.mass+body.mass)*this.gravityMultiplier, years);
-          return { body, orbit };
+          const host = this.findOrbitHost(body, primary);
+          const r = body.position.clone().sub(host.position);
+          const v = body.velocity.clone().sub(host.velocity);
+          const orbit = advanceEllipse(r.toArray(), v.toArray(), G*(host.mass+body.mass)*this.gravityMultiplier, years);
+          return { body, host, orbit, r, v };
         });
-        for (const {body, orbit} of updates) {
+        // Hosts are always heavier, so heaviest-first places each host before its moons.
+        updates.sort((a, b) => b.body.mass - a.body.mass);
+        for (const {body, host, orbit, r, v} of updates) {
           if (orbit) {
-            body.position.set(...orbit.position).add(primary.position);
-            body.velocity.set(...orbit.velocity).add(primary.velocity);
-          } else body.metadata.futurePositionUnresolved = true;
+            body.position.set(...orbit.position).add(host.position);
+            body.velocity.set(...orbit.velocity).add(host.velocity);
+          } else {
+            // Unresolved: hold relative to the host, so it is not left behind.
+            body.position.copy(host.position).add(r);
+            body.velocity.copy(host.velocity).add(v);
+            body.metadata.futurePositionUnresolved = true;
+          }
           body._previous?.copy(body.position);
         }
       }
@@ -1504,7 +1605,7 @@ export class PhysicsEngine {
       periapsis: h.lengthSq() / mu / (1 + e),
       apoapsis: energy < 0 ? semiMajorAxis * (1 + e) : Infinity,
       inclination: h.length()
-        ? (Math.acos(clamp(-h.y / h.length(), -1, 1)) * 180) / Math.PI
+        ? (Math.acos(clamp(h.y / h.length(), -1, 1)) * 180) / Math.PI
         : 0,
       bound: energy < 0,
     };
@@ -1751,9 +1852,9 @@ export class PhysicsEngine {
             new Vector3(Math.cos(theta) * radius, 0, Math.sin(theta) * radius),
           ),
           velocity: new Vector3(
-            -Math.sin(theta) * speed,
+            Math.sin(theta) * speed,
             0,
-            Math.cos(theta) * speed,
+            -Math.cos(theta) * speed,
           ),
           metadata: { linkedSystem: link },
         }),
@@ -1823,7 +1924,7 @@ export class PhysicsEngine {
           velocity: primary.velocity
             .clone()
             .add(
-              new Vector3(-speed * Math.sin(angle), 0, speed * Math.cos(angle)),
+              new Vector3(speed * Math.sin(angle), 0, -speed * Math.cos(angle)),
             ),
           metadata: {
             visualSize: galaxy ? 0.055 : 0.015,
@@ -1837,8 +1938,8 @@ export class PhysicsEngine {
 }
 
 // Approximate measured bulk properties; circular phase-offset initial conditions,
-// not a dated ephemeris. Orbital plane is XZ; increasing orbital phase has
-// angular momentum along -Y, which defines the reference normal for inclination.
+// not a dated ephemeris. Orbital plane is XZ and +Y is north: prograde orbits and
+// prograde spins both have angular momentum along +Y, the inclination reference.
 export const SOLAR_DATA = [
   {
     name: "Mercury",
@@ -1995,7 +2096,7 @@ export function populateSolarSystem(engine) {
       mass: d.mass,
       radius: (d.radiusKm * 1000) / AU_M,
       position: [d.orbit * Math.cos(d.angle), 0, d.orbit * Math.sin(d.angle)],
-      velocity: [-speed * Math.sin(d.angle), 0, speed * Math.cos(d.angle)],
+      velocity: [speed * Math.sin(d.angle), 0, -speed * Math.cos(d.angle)],
       angularVelocity: [0, (TAU * 365.25) / d.rotationDays, 0],
       axialTilt: d.tilt,
       temperature: d.temperature,
@@ -2013,6 +2114,42 @@ export function populateSolarSystem(engine) {
       },
     });
   }
+  const jupiter = engine.getBody("jupiter");
+  if (jupiter) {
+    const ganymedeDistance = 1070400000 / AU_M;
+    const ganymedeSpeed = Math.sqrt((G * jupiter.mass) / ganymedeDistance);
+    const ganymedeAngle = 1.72;
+    engine.addBody({
+      id: "ganymede",
+      name: "Ganymede",
+      type: "moon",
+      mass: 7.407e-8,
+      radius: 2634100 / AU_M,
+      collisionMode: "ignore",
+      position: jupiter.position.clone().add(new Vector3(
+        ganymedeDistance * Math.cos(ganymedeAngle),
+        0,
+        ganymedeDistance * Math.sin(ganymedeAngle),
+      )),
+      velocity: jupiter.velocity.clone().add(new Vector3(
+        ganymedeSpeed * Math.sin(ganymedeAngle),
+        0,
+        -ganymedeSpeed * Math.cos(ganymedeAngle),
+      )),
+      angularVelocity: [0, (TAU * 365.25) / 7.1546, 0],
+      temperature: 110,
+      albedo: 0.43,
+      composition: ["Water ice", "Silicate rock", "Metallic iron core"],
+      metadata: {
+        visualSize: 0.024,
+        color: "#9c9a92",
+        texture: "ganymede",
+        primaryId: "jupiter",
+        rotationDays: 7.1546,
+        description: "Ganymede, the largest moon in the Solar System, modeled as a Jupiter-bound satellite with its NASA surface texture.",
+      },
+    });
+  }
   const earth = engine.getBody("earth"),
     lunarDistance = 384400000 / AU_M;
   engine.addBody({
@@ -2024,7 +2161,7 @@ export function populateSolarSystem(engine) {
     position: earth.position.clone().add(new Vector3(lunarDistance, 0, 0)),
     velocity: earth.velocity
       .clone()
-      .add(new Vector3(0, 0, Math.sqrt((G * earth.mass) / lunarDistance))),
+      .add(new Vector3(0, 0, -Math.sqrt((G * earth.mass) / lunarDistance))),
     angularVelocity: [0, (TAU * 365.25) / 27.32, 0],
     temperature: 220,
     albedo: 0.12,
@@ -2052,13 +2189,13 @@ export function createSunEarthTestSystem() {
   engine.spawnBody("star", {
     id: "sun",
     name: "Sun",
-    velocity: [0, 0, -TAU * 3.00349e-6],
+    velocity: [0, 0, TAU * 3.00349e-6],
   });
   engine.spawnBody("planet", {
     id: "earth",
     name: "Earth",
     position: [1, 0, 0],
-    velocity: [0, 0, TAU],
+    velocity: [0, 0, -TAU],
   });
   engine.recordHistory();
   return engine;

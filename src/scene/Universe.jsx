@@ -1,5 +1,12 @@
 import { missionCameraOffset } from "../physics/voyager.js";
-import { FLARE_DURATION_MS, flareEnvelope } from "./effectTiming.js";
+import { Corona, LimbDarkening, SolarFlare } from "./SolarEffects.jsx";
+import Supernova from "./Supernova.jsx";
+import {
+  SUPERNOVA_BREAKOUT_MS,
+  SUPERNOVA_DURATION_MS,
+  SUPERNOVA_HOLD_MS,
+  supernovaFlash,
+} from "./effectTiming.js";
 import React, { useRef, useState, useEffect, useMemo } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import {
@@ -15,8 +22,12 @@ import CinematicParticles from "../cinematic/components/CinematicParticles.jsx";
 import CinematicShockwave from "../cinematic/components/CinematicShockwave.jsx";
 import CinematicWormhole from "../cinematic/components/CinematicWormhole.jsx";
 import CinematicAtmosphere from "../cinematic/components/CinematicAtmosphere.jsx";
+import CinematicCameraRig from "../cinematic/components/CinematicCameraRig.jsx";
+import BlackHoleCinematic from "./BlackHoleCinematic.jsx";
 import Endurance from "./Endurance.jsx";
 import Voyager from "./Voyager.jsx";
+import { hasRelief, isDataMap, surfaceMap, surfaceTint, textureUrl } from "./surfaceTextures.js";
+import NASACinematicAssets from "./NASACinematicAssets.jsx";
 import {
   Vector3,
   CelestialBody,
@@ -47,109 +58,11 @@ const voyagerStoryFallback = {
   display: { presentDistanceAU: 165, presentVelocityKMS: 17 }
 };
 
-const KNOWN_TEXTURE_URLS = Object.freeze({
-  sun: "/textures/sun.jpg",
-  mercury: "/textures/mercury.jpg",
-  venus: "/textures/venus.jpg",
-  earth: "/textures/earth.jpg",
-  earth_clouds: "/textures/earth_clouds.jpg",
-  earth_night: "/textures/earth_night.jpg",
-  moon: "/textures/moon.jpg",
-  mars: "/textures/mars.jpg",
-  jupiter: "/textures/jupiter.jpg",
-  saturn: "/textures/saturn.jpg",
-  saturn_ring: "/textures/saturn_ring.png",
-  uranus: "/textures/uranus.jpg",
-  neptune: "/textures/neptune.jpg",
-  galaxy: "/textures/galaxy.jpg",
-  "blackhole-nasa": "/textures/blackhole-nasa.png",
-  "nasa-blackhole-source": "/textures/nasa_blackhole_source.png",
-  "nasa-red-giant": "/textures/nasa-presets/nasa-red-giant.png",
-});
-
-function textureCandidates(name) {
-  if (!name) return [];
-  if (name.startsWith("nebula:")) {
-    const id = name.slice("nebula:".length);
-    const item = NEBULA_BACKGROUNDS.find((candidate) => candidate.id === id);
-    return item?.url ? [item.url] : [];
-  }
-
-  if (KNOWN_TEXTURE_URLS[name]) {
-    return [KNOWN_TEXTURE_URLS[name]];
-  }
-
-  if (name.startsWith("nasa-surfaces/")) {
-    return [`/textures/${name}.jpg`];
-  }
-
-  if (name.startsWith("nasa-presets/") || name.startsWith("nasa-")) {
-    const base = name.startsWith("nasa-presets/") ? name.slice("nasa-presets/".length) : name;
-    return [
-      `/textures/nasa-presets/${base}.jpg`,
-      `/textures/nasa-presets/${base}.png`,
-    ];
-  }
-
-  return [
-    `/textures/${name}.jpg`,
-    `/textures/${name}.png`,
-    `/textures/nasa-presets/${name}.jpg`,
-    `/textures/nasa-presets/${name}.png`,
-  ];
+function resolveTextureUrl(name) {
+  if (!name.startsWith("nebula:")) return textureUrl(name);
+  const id = name.slice("nebula:".length);
+  return NEBULA_BACKGROUNDS.find((candidate) => candidate.id === id)?.url;
 }
-
-
-const NASA_BODY_TEXTURES = Object.freeze({
-  asteroid: "nasa-asteroid",
-  planet: "nasa-planet",
-  "rogue planet": "nasa-rogue-planet",
-  comet: "nasa-comet",
-  star: "nasa-star",
-  "red giant": "nasa-red-giant",
-  "red supergiant": "nasa-red-supergiant",
-  "white dwarf": "nasa-white-dwarf",
-  "brown dwarf": "nasa-brown-dwarf",
-  "neutron star": "nasa-neutron-star",
-  magnetar: "nasa-magnetar",
-  "dark matter halo": "nasa-dark-matter-halo",
-});
-
-const NASA_SURFACE_TEXTURES = Object.freeze({
-  Mercury: "nasa-surfaces/mercury",
-  mercury: "nasa-surfaces/mercury",
-
-  Venus: "nasa-surfaces/venus",
-  venus: "nasa-surfaces/venus",
-
-  Mars: "nasa-surfaces/mars",
-  mars: "nasa-surfaces/mars",
-
-  Jupiter: "nasa-surfaces/jupiter",
-  jupiter: "nasa-surfaces/jupiter",
-
-  Saturn: "nasa-surfaces/saturn",
-  saturn: "nasa-surfaces/saturn",
-
-  Uranus: "nasa-surfaces/uranus",
-  uranus: "nasa-surfaces/uranus",
-
-  Neptune: "nasa-surfaces/neptune",
-  neptune: "nasa-surfaces/neptune",
-});
-
-const BODIES_WITH_SURFACE_MAPS = new Set([
-  "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune",
-  "nasa-surfaces/mercury", "nasa-surfaces/venus", "nasa-surfaces/mars",
-  "nasa-surfaces/jupiter", "nasa-surfaces/saturn", "nasa-surfaces/uranus",
-  "nasa-surfaces/neptune",
-  "nasa-asteroid", "nasa-planet", "nasa-rogue-planet", "nasa-star",
-  "nasa-red-giant", "nasa-red-supergiant", "nasa-white-dwarf",
-  "nasa-brown-dwarf", "nasa-neutron-star", "nasa-magnetar",
-  "nasa-dark-matter-halo", "nasa-comet"
-]);
-
-
 
 function registerTextureStatus(name, status, extra = {}) {
   const registry = (window.__EVENT_HORIZON_TEXTURE_STATUS__ ||= {});
@@ -162,25 +75,23 @@ function loadTexture(name) {
     textureRequests.set(
       name,
       (async () => {
-        for (const url of textureCandidates(name)) {
-          try {
-            const loaded = await new Promise((resolve, reject) => {
-              loader.load(url, resolve, undefined, reject);
-            });
-            loaded.colorSpace = THREE.SRGBColorSpace;
-            loaded.flipY = !name?.startsWith("nebula:");
-            loaded.wrapS = THREE.ClampToEdgeWrapping;
-            loaded.wrapT = THREE.ClampToEdgeWrapping;
-            loaded.anisotropy = 4;
-            loaded.needsUpdate = true;
-            textureCache.set(name, loaded);
-            registerTextureStatus(name, "loaded", { url });
-            return loaded;
-          } catch {
-            // Try the next supported extension without surfacing a browser error.
-          }
+        const url = resolveTextureUrl(name);
+        try {
+          const loaded = await new Promise((resolve, reject) => {
+            loader.load(url, resolve, undefined, reject);
+          });
+          loaded.colorSpace = isDataMap(name) ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+          loaded.wrapS = THREE.ClampToEdgeWrapping;
+          loaded.wrapT = THREE.ClampToEdgeWrapping;
+          loaded.anisotropy = 8;
+          loaded.needsUpdate = true;
+          textureCache.set(name, loaded);
+          registerTextureStatus(name, "loaded", { url });
+          return loaded;
+        } catch {
+          // The body falls back to its plain color.
         }
-        registerTextureStatus(name, "missing", { candidates: textureCandidates(name) });
+        registerTextureStatus(name, "missing", { url });
         textureCache.set(name, null);
         return null;
       })(),
@@ -394,7 +305,8 @@ const NEBULA_BACKGROUNDS = [
 
 function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
   const galaxy = useSafeTexture("galaxy");
-  const { scene, camera } = useThree();
+  const sky = useSafeTexture("deep-sky");
+  const { scene, camera, size } = useThree();
   const reduced = usePrefersReducedMotion();
 
   useEffect(() => {
@@ -408,6 +320,19 @@ function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
   }, [scene]);
 
   const nebulaTexture = useSafeTexture(nebulaId ? `nebula:${nebulaId}` : null);
+
+  useEffect(() => {
+    // Keep each picture's own proportions. Star fields and nebulae fill the
+    // screen; the Milky Way is shown whole, and its black edges fill the rest.
+    for (const backdrop of [sky, galaxy, nebulaTexture]) {
+      if (!backdrop?.image) continue;
+      const ratio =
+        size.width / size.height / (backdrop.image.width / backdrop.image.height);
+      const fit = backdrop === galaxy ? Math.max : Math.min;
+      backdrop.repeat.set(fit(1, ratio), fit(1, 1 / ratio));
+      backdrop.offset.set((1 - backdrop.repeat.x) / 2, (1 - backdrop.repeat.y) / 2);
+    }
+  }, [sky, galaxy, nebulaTexture, size.width, size.height]);
 
   useFrame(() => {
     const distance = camera.position.length();
@@ -437,20 +362,17 @@ function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
       }
       scene.backgroundIntensity = 0.62;
       scene.backgroundBlurriness = 0;
-    } else if (galaxy) {
-      if (scene.background !== galaxy) {
-        scene.background = galaxy;
-      }
-
+    } else if (galaxy || sky) {
+      // Star field inside the Solar System; it fades out as the camera pulls
+      // away and the whole Milky Way fades in.
+      const near = sky && (galaxyFade < 0.2 || !galaxy);
+      const backdrop = near ? sky : galaxy;
+      if (scene.background !== backdrop) scene.background = backdrop;
       scene.backgroundIntensity =
-        Math.max(
-          0,
-          galaxyFade *
-            galaxyStrength *
-            galaxyModeMultiplier *
-            1,
-        );
-
+        (near
+          ? 0.42 * (1 - Math.min(1, galaxyFade / 0.2))
+          : galaxyStrength * (sky ? (galaxyFade - 0.2) / 0.8 : galaxyFade)) *
+        galaxyModeMultiplier;
       scene.backgroundBlurriness = 0;
     } else {
       if (!scene.background?.isColor) {
@@ -459,13 +381,6 @@ function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
 
       scene.backgroundIntensity = 1;
       scene.backgroundBlurriness = 0;
-    }
-
-    if (typeof document !== "undefined") {
-      document.documentElement.style.setProperty(
-        "--eh-solar-bg-opacity",
-        String((0.48 * (1 - galaxyFade)).toFixed(3)),
-      );
     }
   });
 
@@ -559,7 +474,7 @@ const glowFragment = `
  * around the body, does not write depth, is never culled, and never animates
  * unless a caller explicitly opts in with a pulse.
  */
-function Glow({ color = "#f3ad65", size = 1, opacity = 0.6, pulse = 0, envelope }) {
+function Glow({ color = "#f3ad65", size = 1, opacity = 0.6, pulse = 0 }) {
   const uniforms = useMemo(
     () => ({
       color: { value: new THREE.Color(color) },
@@ -572,10 +487,6 @@ function Glow({ color = "#f3ad65", size = 1, opacity = 0.6, pulse = 0, envelope 
   const phase = useMemo(() => 0.37, []);
 
   useFrame(({ clock }) => {
-    if (envelope) {
-      uniforms.strength.value = opacity * envelope.current;
-      return;
-    }
     const target = pulse && !reduced
       ? opacity * (1 + Math.sin(clock.elapsedTime * 1.35 + phase) * pulse)
       : opacity;
@@ -641,45 +552,39 @@ function SelectionRing({ radius, selected }) {
   );
 }
 
+// The ring map runs from the C ring's inner edge to just past the A ring, in
+// Saturn radii.
+const SATURN_RING_INNER = 1.19;
+const SATURN_RING_OUTER = 2.31;
+
 function SaturnRings({ radius }) {
-  const group = useRef();
-  const reduced = usePrefersReducedMotion();
-  useFrame((_, dt) => {
-    if (group.current && !reduced) {
-      group.current.rotation.z += dt * 0.012;
-      group.current.scale.setScalar(1);
-    }
-  });
-  const bands = [
-    [1.35, 1.47, "#b6a887", 0.58],
-    [1.49, 1.56, "#857963", 0.5],
-    [1.59, 1.7, "#ddcba0", 0.64],
-    [1.72, 1.79, "#a79a7d", 0.34],
-    [1.82, 1.98, "#cdbb91", 0.52],
-  ];
+  const map = useSafeTexture("saturn_ring");
+  const geometry = useMemo(() => {
+    const inner = radius * SATURN_RING_INNER;
+    const outer = radius * SATURN_RING_OUTER;
+    const ring = new THREE.RingGeometry(inner, outer, 160, 1);
+    const { position, uv } = ring.attributes;
+    // The map is a strip read from the inside out, so U follows the radius.
+    for (let i = 0; i < position.count; i++)
+      uv.setXY(
+        i,
+        (Math.hypot(position.getX(i), position.getY(i)) - inner) / (outer - inner),
+        0.5,
+      );
+    return ring;
+  }, [radius]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  if (!map) return null;
   return (
-    <group
-      ref={group}
-      rotation={[-Math.PI / 2, 0, 0]}
-      renderOrder={3}
-    >
-      {bands.map(([inner, outer, color, opacity], i) => (
-        <mesh key={i} renderOrder={3 + i}>
-          <ringGeometry args={[radius * inner, radius * outer, 128]} />
-          <meshStandardMaterial
-            color={color}
-            transparent
-            opacity={opacity}
-            roughness={1}
-            side={THREE.DoubleSide}
-            depthWrite={false}
-            polygonOffset
-            polygonOffsetFactor={-1}
-            polygonOffsetUnits={-1}
-          />
-        </mesh>
-      ))}
-    </group>
+    <mesh geometry={geometry} rotation={[-Math.PI / 2, 0, 0]} renderOrder={3}>
+      <meshBasicMaterial
+        map={map}
+        color={[1.9, 1.75, 1.5]}
+        transparent
+        side={THREE.DoubleSide}
+        depthWrite={false}
+      />
+    </mesh>
   );
 }
 
@@ -706,6 +611,8 @@ const earthNightFragment = `
     float alpha = sampled.a * nightMask * opacity;
     if (alpha < 0.002) discard;
     gl_FragColor = vec4(sampled.rgb * 1.55, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -730,6 +637,7 @@ function EarthLayers({ radius, body, engine, settings }) {
   const cloudUniforms = useMemo(
     () => ({
       cloudMap: { value: clouds },
+      sunDirection: { value: new THREE.Vector3(1, 0, 0) },
       cloudOpacity: {
         value: settings.quality === "high" ? 0.78 : 0.62,
       },
@@ -749,6 +657,8 @@ function EarthLayers({ radius, body, engine, settings }) {
     sunDirection.copy(sunWorld).sub(earthWorld).normalize();
     if (nightRef.current?.material?.uniforms?.sunDirection)
       nightRef.current.material.uniforms.sunDirection.value.copy(sunDirection);
+    if (cloudRef.current?.material?.uniforms?.sunDirection)
+      cloudRef.current.material.uniforms.sunDirection.value.copy(sunDirection);
     if (!reduced && cloudRef.current) cloudRef.current.rotation.y += dt * 0.008;
     if (nightRef.current?.material?.uniforms?.opacity)
       nightRef.current.material.uniforms.opacity.value = 0.48;
@@ -796,9 +706,11 @@ function EarthLayers({ radius, body, engine, settings }) {
             uniforms={cloudUniforms}
             vertexShader={`
               varying vec2 vCloudUv;
+              varying vec3 vWorldNormal;
 
               void main() {
                 vCloudUv = uv;
+                vWorldNormal = mat3(modelMatrix) * normal;
 
                 gl_Position =
                   projectionMatrix *
@@ -809,8 +721,10 @@ function EarthLayers({ radius, body, engine, settings }) {
             fragmentShader={`
               uniform sampler2D cloudMap;
               uniform float cloudOpacity;
+              uniform vec3 sunDirection;
 
               varying vec2 vCloudUv;
+              varying vec3 vWorldNormal;
 
               void main() {
                 float cloud = texture2D(
@@ -837,12 +751,19 @@ function EarthLayers({ radius, body, engine, settings }) {
 
                 if (alpha < 0.025) discard;
 
-                gl_FragColor = vec4(
-                  0.96,
-                  0.985,
-                  1.0,
-                  alpha
+                // Clouds only reflect sunlight, so they go dark at night.
+                float day = smoothstep(
+                  -0.12,
+                  0.75,
+                  dot(normalize(vWorldNormal), sunDirection)
                 );
+
+                gl_FragColor = vec4(
+                  vec3(0.96, 0.985, 1.0) * mix(0.012, 0.95, day),
+                  alpha * mix(0.45, 1.0, day)
+                );
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
               }
             `}
           />
@@ -861,241 +782,25 @@ function EarthLayers({ radius, body, engine, settings }) {
   );
 }
 
+// A missing or broken model file shows the fallback instead of blanking the scene.
+class ModelBoundary extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
+
 function BlackHoleVisual({ body, radius, settings, engine }) {
-  const ref = useRef();
-  const group = useRef();
-  const blackHoleVideo = useMemo(() => {
-    if (typeof document === "undefined") return null;
-    const video = document.createElement("video");
-    // Explicit 1080p fallback profile matches the checked-in texture filename and
-    // avoids codec-dependent MP4/WEBM probing while the renderer initializes.
-    // Use the checked-in webm video asset if available, otherwise gracefully handle
-    // VideoTexture playback.
-    video.src = "/textures/nasa-blackhole-360.webm";
-    video.crossOrigin = "anonymous";
-    video.loop = true;
-    video.muted = true;
-    video.playsInline = true;
-    return video;
-  }, []);
-  const blackHoleTexture = useMemo(() => {
-    if (!blackHoleVideo) return null;
-
-    const texture = new THREE.VideoTexture(blackHoleVideo);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = false;
-    texture.anisotropy = 8;
-    texture.needsUpdate = true;
-
-    return texture;
-  }, [blackHoleVideo]);
-
-  // Keep an immediately-available static fallback texture ready. If the browser
-  // blocks autoplay or delays media decoder allocation, the event horizon will
-  // remain cleanly visible with authentic NASA imagery instead of vanishing.
-  const fallbackTexture = useSafeTexture("blackhole-nasa");
-
-  const [videoFailed, setVideoFailed] = useState(false);
-  const [videoPlaying, setVideoPlaying] = useState(false);
-
-  useEffect(() => {
-    if (!blackHoleVideo) return undefined;
-
-    let alive = true;
-
-    const start = () => {
-      blackHoleVideo.play().catch(() => {});
-    };
-
-    const ready = () => {
-      if (!alive) return;
-      start();
-    };
-
-    const playing = () => {
-      if (!alive) return;
-      setVideoFailed(false);
-      setVideoPlaying(true);
-    };
-
-    const paused = () => {
-      if (!alive) return;
-      setVideoPlaying(false);
-    };
-
-    const failed = () => {
-      if (!alive) return;
-      setVideoFailed(true);
-      setVideoPlaying(false);
-    };
-
-    blackHoleVideo.addEventListener("loadeddata", ready);
-    blackHoleVideo.addEventListener("canplay", ready);
-    blackHoleVideo.addEventListener("playing", playing);
-    blackHoleVideo.addEventListener("pause", paused);
-    blackHoleVideo.addEventListener("error", failed);
-    blackHoleVideo.load();
-    start();
-
-    return () => {
-      alive = false;
-      blackHoleVideo.pause();
-      blackHoleVideo.removeEventListener("loadeddata", ready);
-      blackHoleVideo.removeEventListener("canplay", ready);
-      blackHoleVideo.removeEventListener("playing", playing);
-      blackHoleVideo.removeEventListener("pause", paused);
-      blackHoleVideo.removeEventListener("error", failed);
-      blackHoleTexture?.dispose();
-      blackHoleVideo.removeAttribute("src");
-      blackHoleVideo.load();
-    };
-  }, [blackHoleVideo, blackHoleTexture]);
-
-  useEffect(() => {
-    const resume = () => {
-      blackHoleVideo?.play().catch(() => {});
-    };
-
-    window.addEventListener("pointerdown", resume, { passive: true });
-    return () => window.removeEventListener("pointerdown", resume);
-  }, [blackHoleVideo]);
-
-  useFrame(() => {
-    if (
-      blackHoleVideo &&
-      !videoFailed &&
-      blackHoleVideo.readyState >= 2 &&
-      blackHoleVideo.paused
-    ) {
-      blackHoleVideo.play().catch(() => {});
-    }
-  });
-
-  const videoUsable =
-    !videoFailed &&
-    videoPlaying &&
-    !!blackHoleTexture &&
-    blackHoleVideo.readyState >= 2 &&
-    blackHoleVideo.videoWidth > 0;
-
-  // Never hand the shader an unloaded VideoTexture. Until the browser is
-  // genuinely playing decoded frames, keep the proven NASA still visible.
-  const activeTexture = videoUsable
-    ? blackHoleTexture
-    : fallbackTexture;
-
-  /*
-   * NASA black-hole visualization.
-   *
-   * IMPORTANT:
-   *
-   * `radius` is the VISUAL radius returned by visualRadius().
-   *
-   * It is deliberately independent from the physical
-   * Schwarzschild radius used by the physics engine.
-   */
-
-  /*
-   * Presentation-only footprint.
-   *
-   * The actual event horizon remains governed by
-   * body.mass / Schwarzschild radius in the physics engine.
-   *
-   * This larger visual footprint represents the
-   * accretion-disk / gravitational-lensing visualization.
-   */
-  const visualWidth = radius * 3.35;
-  const visualHeight = radius * 1.95;
-
   return (
-    <group ref={group}>
-
-      {/* NASA continuous 360° black-hole visualization */}
-      <Billboard>
-        <mesh
-          scale={[
-            visualWidth,
-            visualHeight,
-            1
-          ]}
-        >
-          <planeGeometry args={[2, 2]} />
-
-          {activeTexture ? (
-            <shaderMaterial
-              transparent
-              depthWrite={false}
-              depthTest={false}
-              toneMapped={false}
-              side={THREE.DoubleSide}
-              uniforms={{
-                map: { value: activeTexture },
-              }}
-              vertexShader={`
-                varying vec2 vUv;
-
-                void main() {
-                  vUv = uv;
-                  gl_Position =
-                    projectionMatrix *
-                    modelViewMatrix *
-                    vec4(position, 1.0);
-                }
-              `}
-              fragmentShader={`
-                uniform sampler2D map;
-                varying vec2 vUv;
-
-                void main() {
-                  vec4 tex = texture2D(map, vUv);
-
-                  // NASA's movie has a black background rather than an alpha
-                  // channel. Remove only the near-black background so the
-                  // animated accretion flow sits cleanly over the simulation.
-                  float luminance =
-                    dot(tex.rgb, vec3(0.2126, 0.7152, 0.0722));
-                  float alpha = smoothstep(0.008, 0.055, luminance);
-
-                  if (alpha < 0.01)
-                    discard;
-
-                  gl_FragColor = vec4(tex.rgb, alpha);
-                }
-              `}
-            />
-          ) : (
-            <meshBasicMaterial
-              color="#000000"
-              transparent
-              opacity={0}
-              depthWrite={false}
-              depthTest={false}
-              toneMapped={false}
-            />
-          )}
-        </mesh>
-      </Billboard>
-
-      {/* Physical event-horizon core.
-          This sits underneath the transparent NASA image. */}
-      <mesh>
-        <sphereGeometry
-          args={[
-            radius * 0.23,
-            64,
-            48
-          ]}
-        />
-
-        <meshBasicMaterial
-          color="#000000"
-          toneMapped={false}
-        />
-      </mesh>
-
-    </group>
+    <BlackHoleCinematic
+      body={body}
+      radius={radius}
+      settings={settings}
+      engine={engine}
+    />
   );
 }
 
@@ -1201,7 +906,10 @@ function EHAtmosphericBands({
   );
 }
 
-function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
+// Bright enough to model the day side without washing out its texture.
+const STAR_LIGHT = 5.5;
+
+function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settings, building, revealAt = 0 }) {
   const group = useRef(),
     surface = useRef(),
     deformed = useRef(),
@@ -1209,18 +917,12 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
     light = useRef();
   const [hover, setHover] = useState(false);
 
-  const textureName =
-    NASA_SURFACE_TEXTURES[body.metadata.texture] ||
-    body.metadata.texture ||
-    NASA_BODY_TEXTURES[body.type];
-
+  const textureName = surfaceMap(body);
   const texture = useSafeTexture(textureName);
-  const normalTexture = useSafeTexture(
-    textureName ? `${textureName}_normal` : null
-  );
-  const roughnessTexture = useSafeTexture(
-    textureName ? `${textureName}_roughness` : null
-  );
+  const detailed = textureName === "asteroid";
+  const normalTexture = useSafeTexture(detailed ? "asteroid_normal" : null);
+  const roughnessTexture = useSafeTexture(detailed ? "asteroid_roughness" : null);
+  const relief = hasRelief(textureName) ? texture : null;
   const radius = visualRadius(body),
     star = isStar(body),
     color = body.metadata.color || "#8cb8c7";
@@ -1244,6 +946,13 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
     group.current.position.set(
       ...bodyPosition(body, engine, settings.compressed),
     );
+    // What a supernova leaves behind stays out of sight until the blast. Scaling
+    // instead of hiding keeps the light count, so no material has to recompile.
+    if (revealAt)
+      group.current.scale.setScalar(
+        Math.max(1e-4, THREE.MathUtils.smoothstep(Date.now() - revealAt, 0, 900)),
+      );
+    else if (group.current.scale.x !== 1) group.current.scale.setScalar(1);
     if (surface.current && !engine.paused) {
       const spin =
         Math.sign(body.angularVelocity.y || 1) *
@@ -1274,7 +983,7 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
       // Keep the star's actual light steady. Flare energy is represented by
       // the star surface/glow and cinematic effects rather than by a large
       // per-frame point-light jump, which can make bloom visibly shimmer.
-      const targetIntensity = 18;
+      const targetIntensity = STAR_LIGHT;
       light.current.intensity = targetIntensity;
     }
     if (cometTail.current) {
@@ -1337,13 +1046,19 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
               />
               {star ? (
                 <meshBasicMaterial
-                  map={body.metadata.stellarEvolutionPhase ? null : texture}
-                  color={body.metadata.stellarEvolutionPhase ? color : (texture ? "#ffe5bf" : color)}
+                  key={String(!!texture)}
+                  map={texture}
+                  color={texture ? surfaceTint(body, textureName) : color}
                   toneMapped={false}
                 />
               ) : (
                 <meshStandardMaterial
+                  // Three.js compiles map support in on first draw, so a map
+                  // that loads later needs a fresh material to show up.
+                  key={`${!!texture}-${!!normalTexture}-${!!roughnessTexture}`}
                   map={texture}
+                  bumpMap={relief}
+                  bumpScale={1.4}
                   normalMap={normalTexture || null}
                   normalScale={
                     normalTexture
@@ -1383,34 +1098,33 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
             {body.metadata.texture === "saturn" && (
               <SaturnRings radius={radius} />
             )}
+            {(body.metadata.texture === "jupiter" ||
+              body.metadata.texture === "saturn" ||
+              body.metadata.texture === "uranus" ||
+              body.metadata.texture === "neptune") && (
+              <EHAtmosphericBands
+                radius={radius}
+                textureName={textureName}
+                settings={settings}
+                speed={
+                  body.metadata.texture === "jupiter"
+                    ? 0.018
+                    : body.metadata.texture === "saturn"
+                      ? 0.010
+                      : body.metadata.texture === "uranus"
+                        ? 0.007
+                        : 0.014
+                }
+                opacity={
+                  body.metadata.texture === "jupiter"
+                    ? 0.13
+                    : body.metadata.texture === "saturn"
+                      ? 0.10
+                      : 0.09
+                }
+              />
+            )}
           </group>
-
-          {(body.metadata.texture === "jupiter" ||
-            body.metadata.texture === "saturn" ||
-            body.metadata.texture === "uranus" ||
-            body.metadata.texture === "neptune") && (
-            <EHAtmosphericBands
-              radius={radius}
-              textureName={textureName}
-              settings={settings}
-              speed={
-                body.metadata.texture === "jupiter"
-                  ? 0.018
-                  : body.metadata.texture === "saturn"
-                    ? 0.010
-                    : body.metadata.texture === "uranus"
-                      ? 0.007
-                      : 0.014
-              }
-              opacity={
-                body.metadata.texture === "jupiter"
-                  ? 0.13
-                  : body.metadata.texture === "saturn"
-                    ? 0.10
-                    : 0.09
-              }
-            />
-          )}
         </group>
       )}
 
@@ -1443,36 +1157,19 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
       )}
       {star && (
         <>
-          {settings.quality !== "low" && (
-            <Glow
-              color={color}
-              size={
-                body.id === "sun"
-                  ? radius * 0.72
-                  : body.type === "red supergiant"
-                    ? radius * 1.35
-                    : body.type === "red giant"
-                      ? radius * 1.45
-                      : radius * 1.25
-              }
-              opacity={
-                body.id === "sun"
-                  ? 0.075
-                  : body.type === "red supergiant"
-                    ? 0.14
-                    : body.type === "red giant"
-                      ? 0.16
-                      : 0.18
-              }
-              pulse={body.metadata.activeSolarFlare ? 0.04 : 0}
-            />
-          )}
+          <LimbDarkening radius={radius} color={color} />
+          <Corona
+            radius={radius}
+            color={color}
+            extent={body.type === "red supergiant" || body.type === "red giant" ? 2.4 : 3.4}
+            reduced={reduced}
+          />
           {(body.id === "sun" ||
             engine.bodies.filter(isStar).indexOf(body) < 3) && (
             <pointLight
               ref={light}
               color={color}
-              intensity={18}
+              intensity={STAR_LIGHT}
               decay={0.3}
               distance={100}
             />
@@ -1507,16 +1204,18 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
         <SelectionRing radius={radius} selected={selected} />
       )}
       {settings.labels &&
+        showLabel &&
+        revealAt < Date.now() &&
         body.type !== "debris" &&
         (engine.bodies.length < 30 || body.metadata.texture || selected) && (
           <Html
             center
-            position={[radius * 1.5, radius * 1.7, 0]}
+            position={[0, -radius * 1.15, 0]}
             distanceFactor={undefined}
             style={{ pointerEvents: building ? "none" : "auto" }}
           >
             <button
-              className={`planet-label ${selected ? "selected" : ""}`}
+              className={`planet-label ${selected ? "selected" : ""} ${body.type === "moon" ? "moon" : ""}`}
               onClick={() => onSelect(body.id)}
             >
               <i style={{ background: color }} />
@@ -1529,7 +1228,7 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
   );
 }
 
-function MoonOrbitPath({ body, engine }) {
+function MoonOrbitPath({ body, engine, selected }) {
   const group = useRef();
   const points = useMemo(() => Array.from({ length: 129 }, (_, i) => {
     const angle = (i / 128) * TAU;
@@ -1560,18 +1259,18 @@ function MoonOrbitPath({ body, engine }) {
   return (
     <group ref={group}>
       <Line points={points} color={body.metadata.color || "#536472"}
-        lineWidth={0.6} transparent opacity={0.24} renderOrder={12} />
+        lineWidth={selected ? 1.6 : 1} transparent opacity={selected ? 0.8 : 0.34} />
     </group>
   );
 }
 
 function OrbitPath(props) {
   return props.body.type === "moon" && props.compressed
-    ? <MoonOrbitPath body={props.body} engine={props.engine} />
+    ? <MoonOrbitPath body={props.body} engine={props.engine} selected={props.selected} />
     : <KeplerOrbitPath {...props} />;
 }
 
-function KeplerOrbitPath({ body, engine, compressed, revision }) {
+function KeplerOrbitPath({ body, engine, compressed, revision, selected }) {
   const points = useMemo(() => {
     const primary = engine.getBody(body.metadata.primaryId || "sun");
     if (!primary || primary === body) return [];
@@ -1614,10 +1313,9 @@ function KeplerOrbitPath({ body, engine, compressed, revision }) {
     <Line
       points={points}
       color={body.metadata.color || "#536472"}
-      lineWidth={0.6}
+      lineWidth={selected ? 1.8 : 1.2}
       transparent
-      opacity={0.24}
-      renderOrder={12}
+      opacity={selected ? 0.85 : 0.32}
     />
   ) : null;
 }
@@ -1658,31 +1356,16 @@ function Effect({ effect, engine, compressed, settings }) {
   const ref = useRef(),
     light = useRef(),
     particles = useRef(),
-    core = useRef(),
-    shell = useRef(),
-    shell2 = useRef(),
-    shockwave = useRef(),
     materials = useRef([]),
-    started = useRef(performance.now()),
-    flareStrength = useRef(0);
+    started = useRef(performance.now());
 
   const reduced = usePrefersReducedMotion();
-  const flare = effect.type === "solarFlare",
-    nova = effect.type === "supernova",
-    impactWave = effect.type === "impactWave",
+  const impactWave = effect.type === "impactWave",
     collision = effect.type === "collision",
     tidal = effect.type === "tidalDisruption",
     radius = effect.radius || 0.25;
 
   const cinematicShockwave = (() => {
-    if (nova) {
-      return {
-        color: "#fff1cf",
-        durationMs: 2900,
-        intensity: 1.7,
-        scale: 3.2,
-      };
-    }
     if (tidal) {
       return {
         color: "#a88cff",
@@ -1690,9 +1373,6 @@ function Effect({ effect, engine, compressed, settings }) {
         intensity: 0.9,
         scale: 1.55,
       };
-    }
-    if (flare) {
-      return null;
     }
     if (impactWave) {
       return {
@@ -1713,7 +1393,7 @@ function Effect({ effect, engine, compressed, settings }) {
     return null;
   })();
 
-  const PARTICLE_COUNT = nova ? 160 : 64;
+  const PARTICLE_COUNT = 64;
   const particlePositions = useMemo(
     () => new Float32Array(PARTICLE_COUNT * 3),
     [PARTICLE_COUNT],
@@ -1734,30 +1414,12 @@ function Effect({ effect, engine, compressed, settings }) {
     [PARTICLE_COUNT],
   );
 
-  const strands = useMemo(
-    () =>
-      Array.from({ length: 4 }, (_, i) => {
-        const points = [];
-        for (let j = 0; j <= 40; j++) {
-          const t = j / 40;
-          points.push([
-            radius * (0.5 + Math.sin(t * Math.PI) * (2 + i * 0.24)),
-            radius * (-0.7 + 1.4 * t),
-            Math.sin(t * Math.PI) * radius * i * 0.3,
-          ]);
-        }
-        return points;
-      }),
-    [radius],
-  );
-
   useFrame(() => {
     if (!ref.current) return;
 
     const age = (performance.now() - started.current) / 1000;
-    const duration = flare ? FLARE_DURATION_MS / 1000 : nova ? 3.15 : 3;
+    const duration = 3;
     const t = reduced ? 1 : THREE.MathUtils.clamp(age / duration, 0, 1);
-    flareStrength.current = reduced ? 0 : flareEnvelope(age * 1000);
 
     const star = engine.getBody(effect.bodyId);
     const position = star
@@ -1767,122 +1429,32 @@ function Effect({ effect, engine, compressed, settings }) {
     ref.current.position.set(...position);
     ref.current.visible = age <= duration;
 
-    if (nova) {
-      // Three-stage supernova: violent stellar swelling -> collapse/flash -> expanding ejecta.
-      const growth = THREE.MathUtils.smootherstep(t, 0.02, 0.48);
-      const burst = THREE.MathUtils.smootherstep(t, 0.40, 0.68);
-      const expansion = THREE.MathUtils.smootherstep(t, 0.50, 1);
-      const fade = 1 - THREE.MathUtils.smoothstep(t, 0.68, 1);
+    ref.current.scale.setScalar(0.1 + t * 3);
 
-      const swollen = THREE.MathUtils.lerp(0.75, 7.5, growth);
-      const collapse = THREE.MathUtils.lerp(7.5, 0.22, burst);
-      const coreScale = t < 0.48 ? swollen : collapse;
+    materials.current.forEach((m, i) => {
+      if (!m) return;
+      const fade = Math.pow(Math.max(0, 1 - t), 0.72);
+      m.opacity = fade * (i === 1 ? 0.12 : 0.8);
+    });
 
-      if (core.current) {
-        core.current.scale.setScalar(coreScale);
-        core.current.rotation.x += 0.035;
-        core.current.rotation.y += 0.052;
-        core.current.rotation.z += 0.021;
-      }
-
-      if (shell.current) {
-        const s = THREE.MathUtils.lerp(0.5, 1 + expansion * 13, expansion);
-        shell.current.scale.setScalar(s);
-        shell.current.rotation.y += 0.008;
-        shell.current.rotation.z -= 0.005;
-      }
-
-      if (shell2.current) {
-        const s = THREE.MathUtils.lerp(0.25, 1 + expansion * 9, expansion);
-        shell2.current.scale.setScalar(s);
-        shell2.current.rotation.x -= 0.006;
-      }
-
-      if (shockwave.current) {
-        shockwave.current.scale.setScalar(
-          THREE.MathUtils.lerp(0.08, 1 + expansion * 18, expansion),
+    if (particles.current && settings.quality !== "low") {
+      const positions = particles.current.geometry.attributes.position;
+      for (let i = 0; i < 64; i++) {
+        const z = 1 - (2 * (i + 0.5)) / 64,
+          angle = i * 2.399963,
+          r = radius * (1.1 + t * 2) * (0.7 + (i % 7) / 10);
+        positions.setXYZ(
+          i,
+          Math.sqrt(1 - z * z) * Math.cos(angle) * r,
+          z * r,
+          Math.sqrt(1 - z * z) * Math.sin(angle) * r,
         );
-        shockwave.current.material.opacity =
-          Math.sin(Math.min(1, expansion) * Math.PI) * 0.8 * fade;
       }
-
-      if (particles.current && settings.quality !== "low") {
-        const positions = particles.current.geometry.attributes.position;
-        const travel = THREE.MathUtils.lerp(0.2, 16, expansion);
-        for (let i = 0; i < PARTICLE_COUNT; i++) {
-          const d = particleDirections[i];
-          const turbulence =
-            1 +
-            Math.sin(i * 4.7 + age * 8) * 0.08 +
-            Math.sin(i * 1.91 + age * 13) * 0.04;
-          const dist =
-            radius *
-            travel *
-            turbulence *
-            (0.55 + ((i * 17) % 23) / 23);
-          positions.setXYZ(
-            i,
-            d.x * dist,
-            d.y * dist,
-            d.z * dist,
-          );
-        }
-        positions.needsUpdate = true;
-      }
-
-      if (materials.current[0])
-        materials.current[0].opacity =
-          Math.max(0, 1 - expansion * 0.75) * (0.55 + burst * 0.45);
-      if (materials.current[1])
-        materials.current[1].opacity = 0.08 + burst * 0.42 + expansion * 0.05;
-      if (materials.current[6])
-        materials.current[6].opacity = Math.max(0, expansion * fade) * 0.95;
-
-      if (light.current) {
-        const flash = Math.pow(Math.max(0, 1 - t / 0.72), 2);
-        light.current.intensity =
-          3 + flash * 95 + expansion * 5 * fade;
-      }
-    } else {
-      /*
-       * Solar-flare visuals must expand and fade once.
-       * The previous sine-based scale returned to its starting size at the
-       * end of the flare, which could read as a blink when Bloom/Glow was
-       * composited over the Sun. Keep the flare monotonic: one expansion,
-       * one fade, no oscillation.
-       */
-      const flareProgress = THREE.MathUtils.smootherstep(t, 0, 1);
-      ref.current.scale.setScalar(
-        flare
-          ? 1 + flareProgress * 0.55
-          : 0.1 + t * 3,
-      );
-
-      materials.current.forEach((m, i) => {
-        if (!m) return;
-        const fade = flare ? flareStrength.current : Math.pow(Math.max(0, 1 - t), 0.72);
-        m.opacity = fade * (i === 1 ? 0.12 : 0.8);
-      });
-
-      if (particles.current && settings.quality !== "low") {
-        const positions = particles.current.geometry.attributes.position;
-        for (let i = 0; i < 64; i++) {
-          const z = 1 - (2 * (i + 0.5)) / 64,
-            angle = i * 2.399963,
-            r = radius * (1.1 + t * (flare ? 3 : 2)) * (0.7 + (i % 7) / 10);
-          positions.setXYZ(
-            i,
-            Math.sqrt(1 - z * z) * Math.cos(angle) * r,
-            z * r,
-            Math.sqrt(1 - z * z) * Math.sin(angle) * r,
-          );
-        }
-        positions.needsUpdate = true;
-      }
-
-      if (light.current)
-        light.current.intensity = flare ? flareStrength.current * 2 : Math.max(0, (1 - t) * 7);
+      positions.needsUpdate = true;
     }
+
+    if (light.current)
+      light.current.intensity = Math.max(0, (1 - t) * 7);
   });
 
   return (
@@ -1897,108 +1469,28 @@ function Effect({ effect, engine, compressed, settings }) {
         />
       )}
 
-      {nova ? (
-        <>
-          <mesh ref={core}>
-            <icosahedronGeometry args={[radius * 0.58, 4]} />
-            <meshBasicMaterial
-              color="#fff7dc"
-              transparent
-              opacity={0.98}
-              depthWrite={false}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]}>
+        <torusGeometry args={[radius * 2, radius * 0.035, 8, 96]} />
+        <meshBasicMaterial
+          ref={(m) => (materials.current[0] = m)}
+          color="#ed9862"
+          transparent
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </mesh>
 
-          <mesh ref={shell} scale={0.01}>
-            <sphereGeometry args={[radius * 0.72, 32, 24]} />
-            <meshBasicMaterial
-              ref={(m) => (materials.current[0] = m)}
-              color="#ff9d55"
-              transparent
-              opacity={0.7}
-              depthWrite={false}
-              side={THREE.BackSide}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-
-          <mesh ref={shell2} scale={0.01}>
-            <sphereGeometry args={[radius * 1.05, 28, 20]} />
-            <meshBasicMaterial
-              color="#ffdf9a"
-              transparent
-              opacity={0.3}
-              depthWrite={false}
-              side={THREE.DoubleSide}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-
-          <mesh ref={shockwave}>
-            <sphereGeometry args={[radius * 0.9, 32, 20]} />
-            <meshBasicMaterial
-              color="#ffe5b8"
-              transparent
-              opacity={0}
-              depthWrite={false}
-              side={THREE.BackSide}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-
-          <mesh rotation={[-Math.PI / 2, 0, 0]}>
-            <torusGeometry args={[radius * 1.5, radius * 0.045, 8, 96]} />
-            <meshBasicMaterial
-              color="#fff0ca"
-              transparent
-              opacity={0.7}
-              depthWrite={false}
-              blending={THREE.AdditiveBlending}
-            />
-          </mesh>
-        </>
-      ) : flare ? (
-        <group rotation={effect.rotation || [0, 0, 0]}>
-          {strands.map((points, i) => (
-            <Line
-              ref={(line) => (materials.current[i + 2] = line?.material)}
-              key={i}
-              points={points}
-              color={i < 2 ? "#ffe4aa" : "#f18b47"}
-              lineWidth={i === 0 ? 3 : 1.4}
-              transparent
-              opacity={0.8}
-            />
-          ))}
-          <Glow size={radius * 3} color="#ffb666" opacity={0.12} envelope={flareStrength} />
-        </group>
-      ) : (
-        <mesh rotation={[-Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[radius * 2, radius * 0.035, 8, 96]} />
-          <meshBasicMaterial
-            ref={(m) => (materials.current[0] = m)}
-            color="#ed9862"
-            transparent
-            depthWrite={false}
-            blending={THREE.AdditiveBlending}
-          />
-        </mesh>
-      )}
-
-      {!nova && (
-        <mesh>
-          <sphereGeometry args={[radius * 2, 24, 16]} />
-          <meshBasicMaterial
-            ref={(m) => (materials.current[1] = m)}
-            color="#ffd9a3"
-            transparent
-            opacity={0.08}
-            depthWrite={false}
-            blending={THREE.AdditiveBlending}
-          />
-        </mesh>
-      )}
+      <mesh>
+        <sphereGeometry args={[radius * 2, 24, 16]} />
+        <meshBasicMaterial
+          ref={(m) => (materials.current[1] = m)}
+          color="#ffd9a3"
+          transparent
+          opacity={0.08}
+          depthWrite={false}
+          blending={THREE.AdditiveBlending}
+        />
+      </mesh>
 
       {settings.quality !== "low" && (
         <points ref={particles}>
@@ -2010,8 +1502,8 @@ function Effect({ effect, engine, compressed, settings }) {
           </bufferGeometry>
           <pointsMaterial
             ref={(m) => (materials.current[6] = m)}
-            color={nova ? "#ffd8a1" : "#ffcc8b"}
-            size={radius * (nova ? 0.045 : 0.05)}
+            color="#ffcc8b"
+            size={radius * 0.05}
             sizeAttenuation
             transparent
             opacity={0.8}
@@ -2023,8 +1515,8 @@ function Effect({ effect, engine, compressed, settings }) {
 
       <pointLight
         ref={light}
-        color={nova ? "#fff0c4" : "#ffc59a"}
-        distance={nova ? 45 : 5}
+        color="#ffc59a"
+        distance={5}
       />
     </group>
   );
@@ -2145,12 +1637,42 @@ function CameraController({
     temp = useMemo(() => new THREE.Vector3(), []),
     right = useMemo(() => new THREE.Vector3(), []),
     up = useMemo(() => new THREE.Vector3(), []),
-    userZoomed = useRef(false);
+    userZoomed = useRef(false),
+    userSteered = useRef(false),
+    watchingNova = useRef(false),
+    navigationDive = useRef(null);
   const reduced = usePrefersReducedMotion();
+
+  useEffect(() => {
+    const onTransition = (event) => {
+      const detail = event.detail || {};
+      if (detail.type !== "camera-dive") return;
+      if (detail.phase === "out") {
+        const orbit = controls.current;
+        const distance = Math.max(1, camera.position.distanceTo(orbit?.target || target.current));
+        navigationDive.current = {
+          phase: "out",
+          startedAt: performance.now(),
+          serial: detail.nonce,
+          base: camera.position.clone(),
+          amount: THREE.MathUtils.clamp(distance * 0.09, 0.65, 2.8),
+        };
+      } else if (detail.phase === "in" && navigationDive.current) {
+        navigationDive.current.phase = "in";
+        navigationDive.current.startedAt = performance.now();
+      } else if (detail.phase === "idle") {
+        navigationDive.current = null;
+      }
+    };
+    window.addEventListener("event-horizon:transition", onTransition);
+    return () => window.removeEventListener("event-horizon:transition", onTransition);
+  }, [camera]);
 
   useEffect(() => {
     moving.current = true;
     userZoomed.current = false;
+    userSteered.current = false;
+    watchingNova.current = false;
     focused.current = selectedId;
     focusPulse.current = reduced ? 0 : 1;
     positionVelocity.current.set(0, 0, 0);
@@ -2168,14 +1690,19 @@ function CameraController({
           ? size.height * 0.17
           : size.width < 560
             ? size.height * 0.22
-            : 0,
+            : size.height * 0.08,
         size.width,
         size.height,
+      );
+    else if (!voyagerActive)
+      // Centre the system in the space above the time console.
+      camera.setViewOffset(
+        size.width, size.height, 0, size.height * 0.05, size.width, size.height,
       );
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     return () => camera.clearViewOffset();
-  }, [camera, panelOpen, storyMode, size.width, size.height]);
+  }, [camera, panelOpen, storyMode, voyagerActive, size.width, size.height]);
 
   useEffect(() => {
     const orbit = controls.current;
@@ -2188,8 +1715,16 @@ function CameraController({
       targetVelocity.current.set(0, 0, 0);
     };
 
+    const onSteer = () => {
+      userSteered.current = true;
+    };
+
     orbit.domElement.addEventListener("wheel", onWheel, { passive: true });
-    return () => orbit.domElement.removeEventListener("wheel", onWheel);
+    orbit.domElement.addEventListener("pointerdown", onSteer);
+    return () => {
+      orbit.domElement.removeEventListener("wheel", onWheel);
+      orbit.domElement.removeEventListener("pointerdown", onSteer);
+    };
   }, []);
 
   useFrame((state, dt) => {
@@ -2208,8 +1743,8 @@ function CameraController({
       orbit.minDistance = 0.5;
     } else if (body) {
       target.current.set(...bodyPosition(body, engine, settings.compressed));
-      const r = visualRadius(body),
-        distance = Math.max(
+      const r = visualRadius(body);
+      let distance = Math.max(
           r * 7,
           body.type === "black hole"
             ? r * 10
@@ -2217,6 +1752,22 @@ function CameraController({
               ? 4
               : 0.5,
         );
+      // Watch a supernova from far enough back to see the whole cloud, then
+      // close in on what it left, unless the user has taken the camera.
+      const nova = effects.findLast(
+        (effect) =>
+          effect.type === "supernova" &&
+          effect.remnantId === body.id &&
+          Date.now() - effect.at < SUPERNOVA_HOLD_MS,
+      );
+      if (watchingNova.current && !nova && !userZoomed.current && !userSteered.current)
+        moving.current = true;
+      watchingNova.current = !!nova;
+      if (nova)
+        distance =
+          nova.radius *
+          (panelOpen ? 11.5 : 9.3) *
+          Math.max(1, (1.15 * size.height) / size.width);
       offset.current.set(distance * 0.9, distance * 0.4, distance);
       orbit.minDistance = Math.max(r * 1.85, 0.35);
       if (!moving.current) {
@@ -2288,16 +1839,34 @@ function CameraController({
     }
 
     orbit.enabled = !building && !voyagerActive;
+
+    if (navigationDive.current && !reduced) {
+      const dive = navigationDive.current;
+      const age = performance.now() - dive.startedAt;
+      const phaseDuration = dive.phase === "out" ? 360 : 460;
+      const p = THREE.MathUtils.clamp(age / phaseDuration, 0, 1);
+      const eased = 1 - Math.pow(1 - p, 3);
+      camera.getWorldDirection(temp).normalize();
+
+      if (dive.phase === "out") {
+        camera.position.copy(dive.base).addScaledVector(temp, dive.amount * eased);
+      } else {
+        camera.position.lerp(dive.base, eased);
+        if (p >= 1) navigationDive.current = null;
+      }
+    }
+
     orbit.update();
 
     const recent = effects.findLast((effect) => effect.type !== "solarFlare");
     if (recent) {
-      const age = (Date.now() - recent.at) / 1000;
-      const duration = 1.0;
+      const nova = recent.type === "supernova";
+      const age = (Date.now() - recent.at - (nova ? SUPERNOVA_BREAKOUT_MS : 0)) / 1000;
+      const duration = nova ? 1.6 : 1.0;
       if (age >= 0 && age < duration && !reduced) {
         const envelope = Math.pow(1 - age / duration, 2);
         const intensity =
-          recent.type === "supernova" ? 0.065 : recent.type === "solarFlare" ? 0.018 : 0.032;
+          nova ? recent.radius * 0.035 : recent.type === "solarFlare" ? 0.018 : 0.032;
         const n1 = Math.sin(state.clock.elapsedTime * 72.0) * envelope * intensity;
         const n2 = Math.cos(state.clock.elapsedTime * 61.0) * envelope * intensity * 0.7;
         right.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
@@ -2462,7 +2031,8 @@ function ScreenCinematicFX({ effects, settings }) {
 
     const latest = effects.findLast((effect) => effect.type !== "solarFlare");
     const age = latest ? Math.max(0, (Date.now() - latest.at) / 1000) : 999;
-    const duration = latest?.type === "supernova" ? 3.15 : 1.05;
+    const nova = latest?.type === "supernova";
+    const duration = nova ? SUPERNOVA_DURATION_MS / 1000 : 1.05;
     if (!latest || age >= duration || reduced) {
       if (flash.current) flash.current.material.opacity = reduced ? 0 : 0;
       if (ring.current) ring.current.material.opacity = 0;
@@ -2472,9 +2042,15 @@ function ScreenCinematicFX({ effects, settings }) {
       return;
     }
 
+    if (nova) {
+      // The blast draws its own wave around the star; only the glare fills the screen.
+      flash.current.material.opacity = Math.pow(supernovaFlash(age * 1000), 2) * 0.12;
+      for (const layer of [ring, red, cyan, blue]) layer.current.material.opacity = 0;
+      return;
+    }
+
     const t = age / duration;
     const impact =
-      latest.type === "supernova" ? 1 :
       latest.type === "solarFlare" ? 0.48 :
       latest.type === "tidalDisruption" ? 0.68 : 0.62;
     const flashAmount = Math.pow(Math.max(0, 1 - t * 2.6), 2) * impact * 0.18;
@@ -2503,8 +2079,9 @@ function ScreenCinematicFX({ effects, settings }) {
 
   return (
     <group ref={group} renderOrder={999}>
+      {/* Oversized, because open panels shift the camera's view off centre. */}
       <mesh ref={flash}>
-        <planeGeometry args={[2, 2]} />
+        <planeGeometry args={[4, 4]} />
         <meshBasicMaterial
           color="#f7e5c6"
           transparent
@@ -2563,6 +2140,82 @@ function ScreenCinematicFX({ effects, settings }) {
   );
 }
 
+function BlackHoleCinematicSystem({ engine, settings, reducedMotion }) {
+  const { camera } = useThree();
+  const state = useRef({ startedAt: 0, phase: "idle", nonce: 0 });
+  const scratch = useMemo(() => ({
+    point: new THREE.Vector3(),
+    tangent: new THREE.Vector3(),
+  }), []);
+
+  useEffect(() => {
+    const onTransition = (event) => {
+      const detail = event.detail || {};
+      if (detail.type !== "black-hole") return;
+      state.current = {
+        startedAt: performance.now(),
+        phase: detail.phase || "idle",
+        nonce: detail.nonce ?? 0,
+      };
+    };
+    window.addEventListener("event-horizon:transition", onTransition);
+    return () => window.removeEventListener("event-horizon:transition", onTransition);
+  }, []);
+
+  useFrame(({ clock }, dt) => {
+    let nearest = null;
+    let nearestDistance = Infinity;
+    for (const body of engine.bodies) {
+      if (body.type !== "black hole" || !body.active || !body.enabled) continue;
+      scratch.point.set(...bodyPosition(body, engine, settings.compressed));
+      const distance = scratch.point.distanceTo(camera.position);
+      if (distance < nearestDistance) {
+        nearest = body;
+        nearestDistance = distance;
+      }
+    }
+
+    const proximity = nearest
+      ? THREE.MathUtils.smoothstep(THREE.MathUtils.clamp(1 - nearestDistance / 32, 0, 1), 0, 1)
+      : 0;
+    const transitionActive = state.current.phase !== "idle";
+    const age = performance.now() - state.current.startedAt;
+    const transitionStrength = transitionActive
+      ? Math.sin(THREE.MathUtils.clamp(age / 1100, 0, 1) * Math.PI)
+      : 0;
+
+    window.__EVENT_HORIZON_BLACK_HOLE_CINEMATIC__ = {
+      active: !!nearest,
+      bodyId: nearest?.id || null,
+      distance: nearestDistance,
+      proximity,
+      transitionStrength,
+      lensing: THREE.MathUtils.clamp(proximity * 1.2 + transitionStrength * 0.7, 0, 1),
+      reducedMotion,
+      time: clock.elapsedTime,
+    };
+
+    if (!nearest || reducedMotion || proximity < 0.14) return;
+
+    const target = bodyPosition(nearest, engine, settings.compressed);
+    scratch.point.copy(camera.position).sub(target).normalize();
+    scratch.tangent.set(-scratch.point.z, 0, scratch.point.x);
+    if (scratch.tangent.lengthSq() > 0.0001) {
+      scratch.tangent.normalize();
+      camera.position.addScaledVector(
+        scratch.tangent,
+        Math.sin(clock.elapsedTime * 0.35) * dt * proximity * 0.04
+      );
+    }
+  });
+
+  useEffect(() => () => {
+    delete window.__EVENT_HORIZON_BLACK_HOLE_CINEMATIC__;
+  }, []);
+
+  return null;
+}
+
 function Scene({
   engine,
   selectedId,
@@ -2591,6 +2244,8 @@ function Scene({
       // Routine flares stay local to their star, without changing the entire
       // scene's bloom, grain, or chromatic aberration on every event.
       if (effect.type === "solarFlare") return max;
+      // The cloud lingers after the blast; the lens effects should not.
+      if (effect.type === "supernova" && Date.now() - effect.at > 4500) return max;
       const weight =
         effect.type === "supernova"
           ? 1
@@ -2606,6 +2261,15 @@ function Scene({
       return Math.max(max, weight);
     }, 0),
   );
+
+  const revealTimes = useMemo(() => {
+    const times = new Map();
+    for (const effect of effects)
+      if (effect.type === "supernova")
+        for (const id of [effect.remnantId, ...effect.ejectaIds])
+          times.set(id, effect.at + SUPERNOVA_BREAKOUT_MS + 300);
+    return times;
+  }, [effects]);
 
   const controls = useRef(),
     frameSample = useRef({ frames: 0, elapsed: 0 });
@@ -2677,6 +2341,12 @@ function Scene({
         />
       )}
 
+      <BlackHoleCinematicSystem
+        engine={engine}
+        settings={settings}
+        reducedMotion={reducedMotion}
+      />
+
       <ambientLight intensity={0.25} />
       <hemisphereLight args={["#acc3d9", "#1c1713", 0.42]} />
       {!voyagerActive && settings.orbits &&
@@ -2688,6 +2358,7 @@ function Scene({
               body={body}
               engine={engine}
               compressed={settings.compressed}
+              selected={selectedId === body.id}
               revision={`${orbitRevision}-${sceneRevision}`}
             />
           ))}
@@ -2700,23 +2371,44 @@ function Scene({
           body={body}
           engine={engine}
           selected={selectedId === body.id}
+          // From afar a moon's name would sit on top of its planet's.
+          showLabel={
+            body.type !== "moon" ||
+            selectedId === body.id ||
+            selectedId === body.metadata.primaryId
+          }
           onSelect={onSelect}
           settings={settings}
           building={!!buildTool}
+          revealAt={revealTimes.get(body.id)}
         />
       ))}
       {voyagerActive && <VoyagerJourneyContext progress={voyagerProgress} />}
       {voyagerActive && engine.getBody("voyager-1") && (
-        <Voyager
-          mission={voyagerStoryFallback}
-          active
-          progress={voyagerProgress}
-          position={sampleVoyagerDisplayPosition(voyagerProgress)}
-          selected={selectedId === "voyager-1"}
-          visible
-          scale={0.72}
-          onClick={(e) => { e.stopPropagation(); onSelect("voyager-1"); }}
-        />
+        <ModelBoundary
+          fallback={
+            <Voyager
+              active
+              visible
+              scale={0.72}
+              selected={selectedId === "voyager-1"}
+              position={sampleVoyagerDisplayPosition(voyagerProgress)}
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelect("voyager-1");
+              }}
+            />
+          }
+        >
+          <NASACinematicAssets
+            active
+            voyagerPosition={sampleVoyagerDisplayPosition(voyagerProgress)}
+            selected={selectedId === "voyager-1"}
+            onSelect={(id) => {
+              if (id === "voyager-1") onSelect("voyager-1");
+            }}
+          />
+        </ModelBoundary>
       )}
             {settings.links &&
         bodies
@@ -2743,7 +2435,28 @@ function Scene({
               />
             ) : null;
           })}
-      {effects.map((effect) => (
+      {effects.map((effect) => effect.type === "solarFlare" ? (
+        <SolarFlare
+          key={effect.id}
+          effect={effect}
+          engine={engine}
+          compressed={settings.compressed}
+          mapPosition={mapPosition}
+          quality={settings.quality}
+          reduced={reducedMotion}
+        />
+      ) : effect.type === "supernova" ? (
+        <Supernova
+          key={effect.id}
+          effect={effect}
+          engine={engine}
+          compressed={settings.compressed}
+          mapPosition={mapPosition}
+          quality={settings.quality}
+          reduced={reducedMotion}
+          lightBase={STAR_LIGHT}
+        />
+      ) : (
         <Effect
           key={effect.id}
           effect={effect}
@@ -2778,6 +2491,7 @@ function Scene({
         voyagerActive={voyagerActive}
         voyagerProgress={voyagerProgress}
       />
+      <CinematicCameraRig />
       <ScreenCinematicFX effects={effects} settings={settings} />
 
       <CinematicPostFX
@@ -2813,7 +2527,7 @@ export default function Universe(props) {
           props.settings.quality === "high"
             ? [1, 1.75]
             : props.settings.quality === "medium"
-              ? [1, 1.25]
+              ? [1, 1.5]
               : [0.75, 1]
         }
         gl={{
