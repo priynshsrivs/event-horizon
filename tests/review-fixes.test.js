@@ -86,3 +86,15 @@ test("giant branch starts from the star's main-sequence luminosity", () => {
   assert.ok(Math.abs(after.luminositySolar / before.luminositySolar - 1) < 0.05);
   assert.ok(Math.abs(after.radiusSolar / before.radiusSolar - 1) < 0.05);
 });
+
+test('the default Solar System raises no false Roche alarm', () => {
+  const engine = new PhysicsEngine();
+  engine.createScenario();
+  const alarms = [];
+  engine.on('*', (event) => {
+    if (['rocheLimitBreach', 'tidalStress', 'tidalDisruption'].includes(event.type)) alarms.push(event.type);
+  });
+  assert.ok(Math.abs(engine.getBody('ganymede').radius * 149597870.7 - 2634.1) < 1);
+  for (let i = 0; i < 40; i++) engine.update(1 / 60);
+  assert.deepEqual(alarms, []);
+});

@@ -57,6 +57,27 @@ const eventLabels = {
 };
 const STORY_CHAPTERS = CHAPTERS;
 
+// Lists each moon directly after the body it orbits.
+const explorerOrder = (bodies) => {
+  const listed = bodies.filter((b) => b.type !== "debris");
+  const ids = new Set(listed.map((b) => b.id));
+  const isChild = (b) => b.type === "moon" && ids.has(b.metadata.primaryId);
+  return listed
+    .filter((b) => !isChild(b))
+    .flatMap((b) => [
+      b,
+      ...listed.filter((m) => isChild(m) && m.metadata.primaryId === b.id),
+    ])
+    .slice(0, 50);
+};
+const explorerDetail = (body, sun) => {
+  if (body.type === "moon") return "Moon";
+  if (body.type === "star") return "Star";
+  if (!sun || body === sun) return "";
+  const distance = body.position.distanceTo(sun.position);
+  return `${distance.toFixed(distance < 10 ? 2 : 1)} AU`;
+};
+
 const EXOTIC_TYPES = [
   "asteroid",
   "planet",
@@ -2316,8 +2337,8 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
           ].slice(0, 50),
         );
         if (
+          // Routine flares are already visible on the star and in the event feed.
           [
-            "solarFlare",
             "supernova",
             "tidalDisruption",
             "wormholeTransit",
@@ -2651,15 +2672,6 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
           </button>
         </div>
       </header>
-      {!selected && !storyRef.current.active && !voyagerMode && (
-        <div
-          className="solar-system-reference"
-          aria-hidden="true"
-          style={{
-            backgroundImage: "url(/textures/solarsystem.avif)",
-          }}
-        />
-      )}
       {enduranceFocused && enduranceVisible && (
         <aside className="endurance-card">
           <button className="icon-button endurance-close" aria-label="Close Endurance card" onClick={() => setEnduranceFocused(false)}>×</button>
@@ -2710,6 +2722,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
       <nav className="object-browser" aria-label="Celestial bodies">
         <button
           className="browser-heading"
+          aria-expanded={showObjects}
           onClick={() => setShowObjects((v) => !v)}
         >
           <span>EXPLORER</span>
@@ -2720,12 +2733,9 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
         </button>
         {showObjects && (
           <div className="object-list">
-            {engine.bodies
-              .filter((b) => b.type !== "debris")
-              .slice(0, 50)
-              .map((b) => (
+            {explorerOrder(engine.bodies).map((b) => (
                 <button
-                  className={selectedId === b.id ? "active" : ""}
+                  className={`${selectedId === b.id ? "active" : ""} ${b.type === "moon" ? "moon" : ""}`}
                   key={b.id}
                   onClick={() => select(b.id)}
                 >
@@ -2745,13 +2755,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
                   {selectedId === b.id ? (
                     <Icon name="chevron" size={11} />
                   ) : (
-                    <small>
-                      {b.type === "star"
-                        ? "STAR"
-                        : b.type === "moon"
-                          ? "MOON"
-                          : ""}
-                    </small>
+                    <small>{explorerDetail(b, engine.getBody("sun"))}</small>
                   )}
                 </button>
               ))}
@@ -2790,8 +2794,8 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
           ["story", "story", "Story"],
           ["whatif", "branch", "What if"],
           ["physics", "physics", "Physics"],
-          ["voyager", "story", "Voyager"],
-          ["nebula", "physics", "Nebula"],
+          ["voyager", "voyager", "Voyager"],
+          ["nebula", "nebula", "Nebula"],
         ].map(([key, icon, label]) => (
           <button
             className={panel === key ? "active" : ""}
@@ -3010,7 +3014,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
             </button>
             <span className="eyebrow">A UNIVERSE TO EXPLORE</span>
             <p>Click a planet to get closer.</p>
-            <small>Drag to orbit · Scroll to zoom · Right-drag to pan</small>
+            <small>Drag to orbit · Scroll to zoom · Press ? for shortcuts</small>
           </div>
         )}
         <div className="event-log">
@@ -3019,7 +3023,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
             EVENT FEED <span>{log.length.toString().padStart(2, "0")}</span>
           </div>
           {log.length ? (
-            log.slice(0, 5).map((item) => (
+            log.slice(0, 3).map((item) => (
               <div className="log-item" key={item.id}>
                 <time>+{(item.time * 365.25).toFixed(1)}d</time>
                 <span>{item.message}</span>
@@ -3249,8 +3253,8 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
               <Icon name="undo" size={16} />
             </button>
           </div>
-          <FutureTimeline engine={engine} onChange={onChange} act={act} />
           <div className="history-track">
+            <span>HISTORY</span>
             <input
               aria-label="Simulation history"
               type="range"
@@ -3270,6 +3274,7 @@ function SimulationApp({ navigateTransition = null, navigationLock = false } = {
                 : `${fmt(engine.timeScale * 365.25, 2)} DAYS / SECOND`}
             </span>
           </div>
+          <FutureTimeline engine={engine} onChange={onChange} act={act} />
         </section>
       )}
       <footer className="footer">

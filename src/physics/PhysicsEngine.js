@@ -2124,7 +2124,7 @@ export function populateSolarSystem(engine) {
       name: "Ganymede",
       type: "moon",
       mass: 7.407e-8,
-      radius: 2634.1 / 149597.8707,
+      radius: 2634100 / AU_M,
       collisionMode: "ignore",
       position: jupiter.position.clone().add(new Vector3(
         ganymedeDistance * Math.cos(ganymedeAngle),
