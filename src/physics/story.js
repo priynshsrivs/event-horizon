@@ -126,7 +126,7 @@ export function initializeChapter(engine, index) {
           (engine.random() - 0.5) * 0.5,
           r * Math.sin(angle),
         ],
-        velocity: [-Math.sin(angle) * 0.3, 0, Math.cos(angle) * 0.3],
+        velocity: [Math.sin(angle) * 0.3, 0, -Math.cos(angle) * 0.3],
         metadata: { visualSize: 0.05, color: i % 2 ? "#ffd3a0" : "#9bcced" },
       });
     }

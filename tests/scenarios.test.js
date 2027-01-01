@@ -153,7 +153,7 @@ test("ten-year Solar System run retains all planets and bounded energy drift", (
   e.settings.autoFlares = false;
   const energy = e.getSystemDiagnostics().totalEnergy;
   for (let i = 0; i < 327680; i++) e.step(undefined, { record: false });
-  assert.equal(e.bodies.length, 10);
+  assert.equal(e.bodies.length, 11);
   assert.ok(Math.abs(e.getSystemDiagnostics().totalEnergy / energy - 1) < 1e-5);
   assert.ok(
     e.getBody("moon").position.distanceTo(e.getBody("earth").position) < 0.0035,

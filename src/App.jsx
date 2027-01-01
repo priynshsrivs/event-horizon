@@ -1195,9 +1195,15 @@ async function preloadCriticalAsset(asset) {
     return;
   }
   if (asset.type === "nasa-model") {
-    const response = await fetch(asset.url, { cache: "force-cache" });
-    if (!response.ok) throw new Error(`${asset.url} returned HTTP ${response.status}`);
-    await response.arrayBuffer();
+    // Optional: these large files are not in the repository, and the Voyager
+    // mission falls back to the built-in spacecraft without them.
+    try {
+      const response = await fetch(asset.url, { cache: "force-cache" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      await response.arrayBuffer();
+    } catch (error) {
+      console.warn(`Optional model unavailable: ${asset.url} (${error.message})`);
+    }
     return;
   }
   if (asset.type === "font") {
