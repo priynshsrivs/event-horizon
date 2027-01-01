@@ -1,5 +1,5 @@
 import { missionCameraOffset } from "../physics/voyager.js";
-import { FLARE_DURATION_MS, flareEnvelope } from "./effectTiming.js";
+import { Corona, LimbDarkening, SolarFlare } from "./SolarEffects.jsx";
 import React, { useRef, useState, useEffect, useMemo } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import {
@@ -85,6 +85,7 @@ const KNOWN_TEXTURE_URLS = Object.freeze({
   uranus: "/textures/uranus.jpg",
   neptune: "/textures/neptune.jpg",
   galaxy: "/textures/galaxy.jpg",
+  "deep-sky": "/textures/sky/deep-sky.jpg",
   "blackhole-nasa": "/textures/blackhole-nasa.png",
   "nasa-blackhole-source": "/textures/nasa_blackhole_source.png",
   "nasa-red-giant": "/textures/nasa-presets/nasa-red-giant.png",
@@ -121,11 +122,12 @@ function textureCandidates(name) {
   }
 
   if (name.startsWith("nasa-surfaces/")) {
-    const key = name.slice("nasa-surfaces/").toLowerCase();
+    const key = name.slice("nasa-surfaces/".length).toLowerCase();
     const nasaSurface = NASA_RUNTIME_TEXTURES[key];
     const legacy = KNOWN_TEXTURE_URLS[key] || `/textures/${key}.jpg`;
     return [
       ...(nasaSurface ? [nasaSurface] : []),
+      `/textures/nasa-surfaces/${key}.jpg`,
       legacy,
       `/textures/${key}.png`,
       `/textures/nasa-presets/${key}.jpg`,
@@ -449,7 +451,8 @@ const NEBULA_BACKGROUNDS = [
 
 function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
   const galaxy = useSafeTexture("galaxy");
-  const { scene, camera } = useThree();
+  const sky = useSafeTexture("deep-sky");
+  const { scene, camera, size } = useThree();
   const reduced = usePrefersReducedMotion();
 
   useEffect(() => {
@@ -461,6 +464,14 @@ function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
       scene.background = null;
     };
   }, [scene]);
+
+  useEffect(() => {
+    if (!sky?.image) return;
+    // Crop like CSS `background-size: cover` instead of stretching.
+    const ratio = size.width / size.height / (sky.image.width / sky.image.height);
+    sky.repeat.set(Math.min(1, ratio), Math.min(1, 1 / ratio));
+    sky.offset.set((1 - sky.repeat.x) / 2, (1 - sky.repeat.y) / 2);
+  }, [sky, size.width, size.height]);
 
   const nebulaTexture = useSafeTexture(nebulaId ? `nebula:${nebulaId}` : null);
 
@@ -492,20 +503,17 @@ function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
       }
       scene.backgroundIntensity = 0.62;
       scene.backgroundBlurriness = 0;
-    } else if (galaxy) {
-      if (scene.background !== galaxy) {
-        scene.background = galaxy;
-      }
-
+    } else if (galaxy || sky) {
+      // Star field inside the Solar System; it fades out as the camera pulls
+      // away and the whole Milky Way fades in.
+      const near = sky && (galaxyFade < 0.2 || !galaxy);
+      const backdrop = near ? sky : galaxy;
+      if (scene.background !== backdrop) scene.background = backdrop;
       scene.backgroundIntensity =
-        Math.max(
-          0,
-          galaxyFade *
-            galaxyStrength *
-            galaxyModeMultiplier *
-            1,
-        );
-
+        (near
+          ? 0.42 * (1 - Math.min(1, galaxyFade / 0.2))
+          : galaxyStrength * (sky ? (galaxyFade - 0.2) / 0.8 : galaxyFade)) *
+        galaxyModeMultiplier;
       scene.backgroundBlurriness = 0;
     } else {
       if (!scene.background?.isColor) {
@@ -514,13 +522,6 @@ function SpaceBackground({ settings, voyagerActive = false, nebulaId = null }) {
 
       scene.backgroundIntensity = 1;
       scene.backgroundBlurriness = 0;
-    }
-
-    if (typeof document !== "undefined") {
-      document.documentElement.style.setProperty(
-        "--eh-solar-bg-opacity",
-        String((0.48 * (1 - galaxyFade)).toFixed(3)),
-      );
     }
   });
 
@@ -614,7 +615,7 @@ const glowFragment = `
  * around the body, does not write depth, is never culled, and never animates
  * unless a caller explicitly opts in with a pulse.
  */
-function Glow({ color = "#f3ad65", size = 1, opacity = 0.6, pulse = 0, envelope }) {
+function Glow({ color = "#f3ad65", size = 1, opacity = 0.6, pulse = 0 }) {
   const uniforms = useMemo(
     () => ({
       color: { value: new THREE.Color(color) },
@@ -627,10 +628,6 @@ function Glow({ color = "#f3ad65", size = 1, opacity = 0.6, pulse = 0, envelope 
   const phase = useMemo(() => 0.37, []);
 
   useFrame(({ clock }) => {
-    if (envelope) {
-      uniforms.strength.value = opacity * envelope.current;
-      return;
-    }
     const target = pulse && !reduced
       ? opacity * (1 + Math.sin(clock.elapsedTime * 1.35 + phase) * pulse)
       : opacity;
@@ -1040,7 +1037,10 @@ function EHAtmosphericBands({
   );
 }
 
-function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
+// Bright enough to model the day side without washing out its texture.
+const STAR_LIGHT = 5.5;
+
+function PlanetBody({ body, engine, selected, showLabel = true, onSelect, settings, building }) {
   const group = useRef(),
     surface = useRef(),
     deformed = useRef(),
@@ -1114,7 +1114,7 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
       // Keep the star's actual light steady. Flare energy is represented by
       // the star surface/glow and cinematic effects rather than by a large
       // per-frame point-light jump, which can make bloom visibly shimmer.
-      const targetIntensity = 18;
+      const targetIntensity = STAR_LIGHT;
       light.current.intensity = targetIntensity;
     }
     if (cometTail.current) {
@@ -1177,12 +1177,16 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
               />
               {star ? (
                 <meshBasicMaterial
+                  key={String(!!texture && !body.metadata.stellarEvolutionPhase)}
                   map={body.metadata.stellarEvolutionPhase ? null : texture}
                   color={body.metadata.stellarEvolutionPhase ? color : (texture ? "#ffe5bf" : color)}
                   toneMapped={false}
                 />
               ) : (
                 <meshStandardMaterial
+                  // Three.js compiles map support in on first draw, so a map
+                  // that loads later needs a fresh material to show up.
+                  key={`${!!texture}-${!!normalTexture}-${!!roughnessTexture}`}
                   map={texture}
                   normalMap={normalTexture || null}
                   normalScale={
@@ -1283,36 +1287,19 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
       )}
       {star && (
         <>
-          {settings.quality !== "low" && (
-            <Glow
-              color={color}
-              size={
-                body.id === "sun"
-                  ? radius * 0.72
-                  : body.type === "red supergiant"
-                    ? radius * 1.35
-                    : body.type === "red giant"
-                      ? radius * 1.45
-                      : radius * 1.25
-              }
-              opacity={
-                body.id === "sun"
-                  ? 0.075
-                  : body.type === "red supergiant"
-                    ? 0.14
-                    : body.type === "red giant"
-                      ? 0.16
-                      : 0.18
-              }
-              pulse={body.metadata.activeSolarFlare ? 0.04 : 0}
-            />
-          )}
+          <LimbDarkening radius={radius} color={color} />
+          <Corona
+            radius={radius}
+            color={color}
+            extent={body.type === "red supergiant" || body.type === "red giant" ? 2.4 : 3.4}
+            reduced={reduced}
+          />
           {(body.id === "sun" ||
             engine.bodies.filter(isStar).indexOf(body) < 3) && (
             <pointLight
               ref={light}
               color={color}
-              intensity={18}
+              intensity={STAR_LIGHT}
               decay={0.3}
               distance={100}
             />
@@ -1347,16 +1334,17 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
         <SelectionRing radius={radius} selected={selected} />
       )}
       {settings.labels &&
+        showLabel &&
         body.type !== "debris" &&
         (engine.bodies.length < 30 || body.metadata.texture || selected) && (
           <Html
             center
-            position={[radius * 1.5, radius * 1.7, 0]}
+            position={[0, -radius * 1.15, 0]}
             distanceFactor={undefined}
             style={{ pointerEvents: building ? "none" : "auto" }}
           >
             <button
-              className={`planet-label ${selected ? "selected" : ""}`}
+              className={`planet-label ${selected ? "selected" : ""} ${body.type === "moon" ? "moon" : ""}`}
               onClick={() => onSelect(body.id)}
             >
               <i style={{ background: color }} />
@@ -1369,7 +1357,7 @@ function PlanetBody({ body, engine, selected, onSelect, settings, building }) {
   );
 }
 
-function MoonOrbitPath({ body, engine }) {
+function MoonOrbitPath({ body, engine, selected }) {
   const group = useRef();
   const points = useMemo(() => Array.from({ length: 129 }, (_, i) => {
     const angle = (i / 128) * TAU;
@@ -1400,18 +1388,18 @@ function MoonOrbitPath({ body, engine }) {
   return (
     <group ref={group}>
       <Line points={points} color={body.metadata.color || "#536472"}
-        lineWidth={0.6} transparent opacity={0.24} renderOrder={12} />
+        lineWidth={selected ? 1.6 : 1} transparent opacity={selected ? 0.8 : 0.34} />
     </group>
   );
 }
 
 function OrbitPath(props) {
   return props.body.type === "moon" && props.compressed
-    ? <MoonOrbitPath body={props.body} engine={props.engine} />
+    ? <MoonOrbitPath body={props.body} engine={props.engine} selected={props.selected} />
     : <KeplerOrbitPath {...props} />;
 }
 
-function KeplerOrbitPath({ body, engine, compressed, revision }) {
+function KeplerOrbitPath({ body, engine, compressed, revision, selected }) {
   const points = useMemo(() => {
     const primary = engine.getBody(body.metadata.primaryId || "sun");
     if (!primary || primary === body) return [];
@@ -1454,10 +1442,9 @@ function KeplerOrbitPath({ body, engine, compressed, revision }) {
     <Line
       points={points}
       color={body.metadata.color || "#536472"}
-      lineWidth={0.6}
+      lineWidth={selected ? 1.8 : 1.2}
       transparent
-      opacity={0.24}
-      renderOrder={12}
+      opacity={selected ? 0.85 : 0.32}
     />
   ) : null;
 }
@@ -1503,12 +1490,10 @@ function Effect({ effect, engine, compressed, settings }) {
     shell2 = useRef(),
     shockwave = useRef(),
     materials = useRef([]),
-    started = useRef(performance.now()),
-    flareStrength = useRef(0);
+    started = useRef(performance.now());
 
   const reduced = usePrefersReducedMotion();
-  const flare = effect.type === "solarFlare",
-    nova = effect.type === "supernova",
+  const nova = effect.type === "supernova",
     impactWave = effect.type === "impactWave",
     collision = effect.type === "collision",
     tidal = effect.type === "tidalDisruption",
@@ -1530,9 +1515,6 @@ function Effect({ effect, engine, compressed, settings }) {
         intensity: 0.9,
         scale: 1.55,
       };
-    }
-    if (flare) {
-      return null;
     }
     if (impactWave) {
       return {
@@ -1574,30 +1556,12 @@ function Effect({ effect, engine, compressed, settings }) {
     [PARTICLE_COUNT],
   );
 
-  const strands = useMemo(
-    () =>
-      Array.from({ length: 4 }, (_, i) => {
-        const points = [];
-        for (let j = 0; j <= 40; j++) {
-          const t = j / 40;
-          points.push([
-            radius * (0.5 + Math.sin(t * Math.PI) * (2 + i * 0.24)),
-            radius * (-0.7 + 1.4 * t),
-            Math.sin(t * Math.PI) * radius * i * 0.3,
-          ]);
-        }
-        return points;
-      }),
-    [radius],
-  );
-
   useFrame(() => {
     if (!ref.current) return;
 
     const age = (performance.now() - started.current) / 1000;
-    const duration = flare ? FLARE_DURATION_MS / 1000 : nova ? 3.15 : 3;
+    const duration = nova ? 3.15 : 3;
     const t = reduced ? 1 : THREE.MathUtils.clamp(age / duration, 0, 1);
-    flareStrength.current = reduced ? 0 : flareEnvelope(age * 1000);
 
     const star = engine.getBody(effect.bodyId);
     const position = star
@@ -1684,23 +1648,11 @@ function Effect({ effect, engine, compressed, settings }) {
           3 + flash * 95 + expansion * 5 * fade;
       }
     } else {
-      /*
-       * Solar-flare visuals must expand and fade once.
-       * The previous sine-based scale returned to its starting size at the
-       * end of the flare, which could read as a blink when Bloom/Glow was
-       * composited over the Sun. Keep the flare monotonic: one expansion,
-       * one fade, no oscillation.
-       */
-      const flareProgress = THREE.MathUtils.smootherstep(t, 0, 1);
-      ref.current.scale.setScalar(
-        flare
-          ? 1 + flareProgress * 0.55
-          : 0.1 + t * 3,
-      );
+      ref.current.scale.setScalar(0.1 + t * 3);
 
       materials.current.forEach((m, i) => {
         if (!m) return;
-        const fade = flare ? flareStrength.current : Math.pow(Math.max(0, 1 - t), 0.72);
+        const fade = Math.pow(Math.max(0, 1 - t), 0.72);
         m.opacity = fade * (i === 1 ? 0.12 : 0.8);
       });
 
@@ -1709,7 +1661,7 @@ function Effect({ effect, engine, compressed, settings }) {
         for (let i = 0; i < 64; i++) {
           const z = 1 - (2 * (i + 0.5)) / 64,
             angle = i * 2.399963,
-            r = radius * (1.1 + t * (flare ? 3 : 2)) * (0.7 + (i % 7) / 10);
+            r = radius * (1.1 + t * 2) * (0.7 + (i % 7) / 10);
           positions.setXYZ(
             i,
             Math.sqrt(1 - z * z) * Math.cos(angle) * r,
@@ -1721,7 +1673,7 @@ function Effect({ effect, engine, compressed, settings }) {
       }
 
       if (light.current)
-        light.current.intensity = flare ? flareStrength.current * 2 : Math.max(0, (1 - t) * 7);
+        light.current.intensity = Math.max(0, (1 - t) * 7);
     }
   });
 
@@ -1798,21 +1750,6 @@ function Effect({ effect, engine, compressed, settings }) {
             />
           </mesh>
         </>
-      ) : flare ? (
-        <group rotation={effect.rotation || [0, 0, 0]}>
-          {strands.map((points, i) => (
-            <Line
-              ref={(line) => (materials.current[i + 2] = line?.material)}
-              key={i}
-              points={points}
-              color={i < 2 ? "#ffe4aa" : "#f18b47"}
-              lineWidth={i === 0 ? 3 : 1.4}
-              transparent
-              opacity={0.8}
-            />
-          ))}
-          <Glow size={radius * 3} color="#ffb666" opacity={0.12} envelope={flareStrength} />
-        </group>
       ) : (
         <mesh rotation={[-Math.PI / 2, 0, 0]}>
           <torusGeometry args={[radius * 2, radius * 0.035, 8, 96]} />
@@ -2034,14 +1971,19 @@ function CameraController({
           ? size.height * 0.17
           : size.width < 560
             ? size.height * 0.22
-            : 0,
+            : size.height * 0.08,
         size.width,
         size.height,
+      );
+    else if (!voyagerActive)
+      // Centre the system in the space above the time console.
+      camera.setViewOffset(
+        size.width, size.height, 0, size.height * 0.05, size.width, size.height,
       );
     else camera.clearViewOffset();
     camera.updateProjectionMatrix();
     return () => camera.clearViewOffset();
-  }, [camera, panelOpen, storyMode, size.width, size.height]);
+  }, [camera, panelOpen, storyMode, voyagerActive, size.width, size.height]);
 
   useEffect(() => {
     const orbit = controls.current;
@@ -2653,6 +2595,7 @@ function Scene({
               body={body}
               engine={engine}
               compressed={settings.compressed}
+              selected={selectedId === body.id}
               revision={`${orbitRevision}-${sceneRevision}`}
             />
           ))}
@@ -2665,6 +2608,12 @@ function Scene({
           body={body}
           engine={engine}
           selected={selectedId === body.id}
+          // From afar a moon's name would sit on top of its planet's.
+          showLabel={
+            body.type !== "moon" ||
+            selectedId === body.id ||
+            selectedId === body.metadata.primaryId
+          }
           onSelect={onSelect}
           settings={settings}
           building={!!buildTool}
@@ -2722,7 +2671,17 @@ function Scene({
               />
             ) : null;
           })}
-      {effects.map((effect) => (
+      {effects.map((effect) => effect.type === "solarFlare" ? (
+        <SolarFlare
+          key={effect.id}
+          effect={effect}
+          engine={engine}
+          compressed={settings.compressed}
+          mapPosition={mapPosition}
+          quality={settings.quality}
+          reduced={reducedMotion}
+        />
+      ) : (
         <Effect
           key={effect.id}
           effect={effect}
@@ -2793,7 +2752,7 @@ export default function Universe(props) {
           props.settings.quality === "high"
             ? [1, 1.75]
             : props.settings.quality === "medium"
-              ? [1, 1.25]
+              ? [1, 1.5]
               : [0.75, 1]
         }
         gl={{

@@ -1,0 +1,198 @@
+/*
+ * Layout and type for the main observatory view (the page after the splash).
+ * Loaded after App.css, whose positional rules use !important, so the few
+ * positions overridden here have to as well.
+ */
+.app {
+  --obs-text: #e3eaec;
+  --obs-soft: #b3c3cc;
+  --obs-dim: #8fa3af;
+  --obs-line: rgba(162, 184, 204, 0.18);
+  --obs-glass: rgba(8, 13, 19, 0.72);
+  --obs-side: 26px;
+  --obs-head: 66px;
+}
+
+/* The scene carries its own depth; keep edge shading light. */
+.app::after { opacity: 0.4; }
+.vignette { opacity: 0.55; }
+
+/* Header */
+.topbar { height: var(--obs-head) !important; left: var(--obs-side) !important; right: var(--obs-side) !important; }
+.top-status { font-size: 10px; color: var(--obs-soft); }
+.top-status b { color: var(--obs-dim); }
+.brand small { color: var(--obs-dim); }
+.fps, .fps small { color: var(--obs-soft); }
+
+.view-tools { top: 15px !important; z-index: 21 !important; gap: 6px; }
+.view-tools .button { height: 36px; padding: 0 12px; font-size: 12px; color: var(--obs-text); white-space: nowrap; }
+.toasts { top: calc(var(--obs-head) + 14px) !important; }
+.toast { font-size: 13px; }
+
+/* Title */
+.observation { left: var(--obs-side) !important; top: calc(var(--obs-head) + 20px) !important; }
+.observation .eyebrow { font-size: 10px; color: var(--obs-dim); }
+.observation h1 { margin: 8px 0 6px; font-size: 30px; }
+.observation p { margin: 0; font-size: 13px; color: var(--obs-soft); }
+
+/* Explorer */
+.object-browser {
+  left: var(--obs-side) !important;
+  top: calc(var(--obs-head) + 108px) !important;
+  width: 204px !important;
+  padding: 4px 6px 6px;
+  border: 1px solid var(--obs-line);
+  border-radius: 10px;
+  background: var(--obs-glass);
+}
+.browser-heading { height: 32px; padding: 0 8px; border: 0; font-size: 10px; color: var(--obs-soft); }
+.browser-heading svg { transform: rotate(-90deg); transition: transform 200ms ease; }
+.browser-heading[aria-expanded="true"] svg { transform: rotate(90deg); }
+.object-list {
+  max-height: calc(100dvh - var(--obs-head) - 288px) !important;
+  margin: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff2e transparent;
+}
+.object-list > button { height: 26px; gap: 10px; padding: 0 8px; border-radius: 6px; font-size: 13px; color: var(--obs-text); }
+.object-list > button > i { flex: none; width: 15px; height: 15px; }
+.object-list > button.moon { padding-left: 24px; font-size: 12px; color: var(--obs-soft); }
+.object-list > button.moon > i { width: 11px; height: 11px; }
+.object-list > button small { margin-left: auto; font: 10px var(--eh-mono); letter-spacing: 0; color: var(--obs-dim); }
+.object-list > button:hover { transform: none; background: #ffffff0f; }
+.object-list > button.active { background: #ffffff14; }
+
+/* Hint and event feed */
+.bottom-left { left: var(--obs-side) !important; bottom: 54px !important; width: 226px !important; }
+.onboarding { padding-right: 26px; }
+.onboarding .eyebrow { font-size: 10px; }
+.onboarding p { font-size: 14px; }
+.onboarding small { display: block; font-size: 11px; line-height: 1.5; color: var(--obs-soft); }
+.event-log { max-height: none !important; }
+.event-log .eyebrow { margin-bottom: 8px; font-size: 10px; color: var(--obs-soft); }
+.event-log .eyebrow span { color: var(--obs-dim); }
+.event-log > p, .event-log > p > span { font-size: 11px; line-height: 1.6; color: var(--obs-dim); }
+.event-log > p { color: var(--obs-soft); }
+.log-item { padding: 3px 0; font-size: 12px; color: var(--obs-text); }
+.log-item time { min-width: 52px; font-size: 11px; line-height: 1.4; color: var(--obs-dim); }
+
+/* Mode rail */
+.command-rail { top: calc(var(--obs-head) + 20px) !important; right: var(--obs-side) !important; width: 66px; gap: 6px; }
+.command-rail button { height: 56px; gap: 7px; color: var(--obs-soft); background: var(--obs-glass); border: 1px solid var(--obs-line); border-radius: 9px; }
+.command-rail button span { font-size: 9.5px; letter-spacing: 0.03em; }
+.command-rail button:hover, .command-rail button.active { color: #fff; }
+
+/* Time controls */
+.time-console { bottom: 50px !important; width: 470px; padding: 12px 16px 6px; }
+.time-top > .eyebrow { font-size: 10px; color: var(--obs-dim); }
+.time-top > strong { font-size: 16px; color: #fff; }
+.time-top > strong small { font-size: 10px; color: var(--obs-soft); }
+.integrator { font-size: 10px; color: var(--obs-soft); }
+.time-controls { margin-top: 9px; }
+.speed-button { padding: 7px 8px; font-size: 12px; color: var(--obs-soft); }
+.speed-button.active { color: #fff; }
+.speed-select { width: 66px; font-size: 12px; color: var(--obs-soft); }
+.time-controls .reset { margin-left: auto; }
+.history-track { gap: 12px; margin-top: 8px; }
+.history-track > span { font-size: 10px; letter-spacing: 0.03em; color: var(--obs-dim); }
+.history-track input { opacity: 0.85; }
+.future-timeline { margin-top: 8px; padding: 6px 0 4px; font-size: 12px; color: var(--obs-soft); }
+.future-timeline summary { display: flex; align-items: center; gap: 8px; min-height: 26px; list-style: none; }
+.future-timeline summary::-webkit-details-marker { display: none; }
+.future-timeline summary::before { content: ""; width: 5px; height: 5px; margin: 0 3px; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); transition: transform 180ms ease; }
+.future-timeline[open] summary::before { transform: rotate(135deg); }
+.future-timeline summary span { margin-left: auto; font: 11px var(--eh-mono); color: var(--obs-dim); }
+.future-timeline summary:hover { color: #fff; }
+.future-timeline .fine-print { font-size: 11px; color: var(--obs-dim); }
+
+/* Side panels stop above the time controls unless there is room beside them. */
+.panel-slot { top: calc(var(--obs-head) + 20px) !important; right: calc(var(--obs-side) + 78px) !important; bottom: 212px !important; }
+.settings-panel { top: calc(var(--obs-head) + 12px) !important; right: var(--obs-side) !important; max-height: calc(100dvh - var(--obs-head) - 224px); }
+@media (min-width: 1360px) {
+  .panel-slot { bottom: 54px !important; }
+  .settings-panel { max-height: calc(100dvh - var(--obs-head) - 66px); }
+}
+
+.footer { left: var(--obs-side) !important; right: var(--obs-side) !important; height: 36px; font-size: 9px; letter-spacing: 0.05em; color: var(--obs-dim); }
+.footer b { color: var(--obs-dim); }
+
+/* Names sit directly under each body */
+.planet-label { transform: translateY(15px); padding: 4px; font-size: 12px; color: var(--obs-text); text-shadow: 0 0 3px #000, 0 1px 8px #000; }
+.planet-label i { display: none; }
+.planet-label.moon { font-size: 10px; color: var(--obs-soft); }
+.planet-label.selected { color: #fff; }
+.planet-label span { font-size: 9px; }
+
+.app :is(button, a, summary, select, input):focus-visible { outline: 2px solid #b9e3e0; outline-offset: 2px; }
+
+@media (max-width: 1150px) {
+  .top-status { display: none; }
+  .time-console { width: 440px; }
+  .view-tools { left: 50% !important; }
+}
+
+@media (min-width: 851px) and (min-height: 900px) {
+  .object-list > button { height: 32px; }
+  .observation h1 { font-size: 34px; }
+  .object-browser { top: calc(var(--obs-head) + 118px) !important; }
+}
+
+/* On short windows the first-visit hint takes the feed's place. */
+@media (min-width: 851px) and (max-height: 820px) {
+  .onboarding { display: block; }
+  .bottom-left:has(.onboarding) .event-log,
+  .log-item:nth-child(n + 4) { display: none; }
+}
+
+/* Tablets and phones: planets become a swipeable strip above the controls. */
+@media (max-width: 850px) {
+  .app { --obs-side: 16px; min-height: 0; }
+  .view-tools { top: calc(var(--obs-head) + 104px) !important; left: var(--obs-side) !important; bottom: auto !important; transform: none !important; }
+  .view-tools .button { height: 40px; padding: 0 11px; }
+  .observation { top: calc(var(--obs-head) + 14px) !important; }
+  .observation h1 { font-size: 25px; }
+  .observation p { max-width: none; font-size: 12px; }
+  .command-rail { top: calc(var(--obs-head) + 14px) !important; width: 58px; gap: 5px; }
+  .command-rail button { height: 48px; gap: 4px; }
+  .command-rail button span { font-size: 8.5px; letter-spacing: 0; white-space: nowrap; }
+
+  .object-browser { top: auto !important; bottom: 222px !important; right: var(--obs-side) !important; width: auto !important; padding: 0; border: 0; background: none; }
+  .browser-heading { display: none; }
+  .object-list { display: flex; gap: 6px; max-height: none !important; padding: 2px 0; overflow: auto hidden; scrollbar-width: none; mask-image: linear-gradient(90deg, #000 92%, transparent); }
+  .object-list > button,
+  .object-list > button.moon { flex: none; width: auto; height: 40px; padding: 0 12px; gap: 7px; font-size: 12px; border: 1px solid var(--obs-line); border-radius: 20px; background: var(--obs-glass); }
+  .object-list > button small, .object-list > button > svg { display: none; }
+  .object-list > button:hover, .object-list > button.active { box-shadow: none; }
+  .object-list > button.active { border-color: var(--accent); }
+
+  .time-console, .has-panel .time-console { bottom: 42px !important; padding: 11px 12px 5px; }
+  .time-controls .icon-button { width: 32px; height: 40px; }
+  .play-button { width: 42px; height: 40px; }
+  .speed-button { padding: 11px 6px; }
+  .has-panel .object-browser, .story-mode .object-browser, .has-panel .view-tools, .building .view-tools { display: none; }
+  .footer { height: 34px; font-size: 8px; }
+}
+
+@media (max-width: 560px) {
+  .panel-slot { top: auto !important; left: var(--obs-side) !important; right: calc(var(--obs-side) + 66px) !important; bottom: 208px !important; }
+  .settings-panel { left: var(--obs-side) !important; }
+  .speed-select { width: 60px; }
+  .speed-button { padding: 11px 4px; }
+  .time-controls .icon-button { width: 28px; }
+  .control-divider { display: none; }
+  .time-controls { gap: 1px; }
+  .footer > span:nth-child(2) { max-width: none; }
+}
+
+/* Story and build panels: App.css leaves these in normal flow at the page top. */
+.story-overlay { position: absolute !important; top: auto; bottom: 50px; left: 50%; right: auto; z-index: 22; }
+.build-toolbar { position: absolute !important; top: calc(var(--obs-head) + 14px); bottom: auto; left: 50%; right: auto; z-index: 22; }
+.story-mode .object-browser, .story-mode .view-tools { display: none; }
+@media (max-width: 1150px) and (min-width: 851px) {
+  .build-toolbar { left: calc(50% + 70px); }
+}
+@media (max-width: 850px) {
+  .story-overlay { left: var(--obs-side) !important; right: var(--obs-side); bottom: 42px; width: auto; transform: none !important; }
+  .build-toolbar { top: auto; bottom: 212px; left: var(--obs-side) !important; right: var(--obs-side); width: auto; transform: none !important; }
+}
